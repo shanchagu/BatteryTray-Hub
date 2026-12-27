@@ -14,6 +14,7 @@ from tray_hub.battery.models import (
     BatteryConfidence,
     BatteryConnectionState,
     BatteryStatusReason,
+    BatteryTransport,
 )
 from tray_hub.battery.profiles import ProfileStore
 from tray_hub.battery.windows_pnp import PnpNode
@@ -871,6 +872,73 @@ class ReadResultLoggingTests(HidTestCase):
                 for line in capture.output
             )
         )
+
+
+class TransportDetectionTests(HidTestCase):
+    def test_bluetooth_bus_type_wins_over_usb_product_names(self):
+        path = b"\\\\?\\HID#VID_045E&PID_02E0&IG_00#bt-pad"
+        entry = info(0x045E, 0x02E0, 1, 5, path)
+        entry["product_string"] = "Xbox Bluetooth Gamepad"
+        entry["bus_type"] = 2
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:bt-pad"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.transport, BatteryTransport.BluetoothHid)
+        self.assertEqual(record.transport.label, "蓝牙 HID")
+
+    def test_bthnum_path_is_also_bluetooth_hid(self):
+        path = (
+            b"\\\\?\\HID#{00001124-0000-1000-8000-00805f9b34fb}"
+            b"&VID_045E&PID_02E0#bt-keyboard"
+        )
+        entry = info(0x045E, 0x02E0, 1, 6, path)
+        entry["product_string"] = "2.4G Wireless Receiver"
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:bt-keyboard"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.transport, BatteryTransport.BluetoothHid)
+
+    def test_profile_transport_2g_overrides_misleading_product_name(self):
+        profile = dict(RECEIVER_PROFILE, transport="2.4g")
+        self.write_profile("mouse.json", profile)
+        entries = receiver_entries(CMD_1, IN_1)
+        for entry in entries:
+            entry["product_string"] = "Wired Gaming Mouse"
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, _ = self.make_provider(
+            entries,
+            {str(CMD_1): group_id, str(IN_1): group_id},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.transport, BatteryTransport.Dongle24G)
+        self.assertEqual(record.transport.label, "2.4G 接收器")
+
+    def test_product_name_2g_receiver_is_detected_without_profile(self):
+        path = b"\\\\?\\HID#VID_3554&PID_FA09&MI_01#receiver"
+        entry = info(0x3554, 0xFA09, 1, 6, path)
+        entry["product_string"] = "2.4G Wireless Receiver"
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:receiver"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.transport, BatteryTransport.Dongle24G)
+
+    def test_remaining_usb_hid_defaults_to_usb_wired(self):
+        path = b"\\\\?\\HID#VID_09DA&PID_72FB&MI_00#usb-keyboard"
+        entry = info(0x09DA, 0x72FB, 1, 6, path)
+        entry["product_string"] = "USB DEVICE"
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:usb-keyboard"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.transport, BatteryTransport.UsbWired)
+        self.assertEqual(record.transport.label, "USB 有线")
 
 
 class PnpGroupingTests(unittest.TestCase):

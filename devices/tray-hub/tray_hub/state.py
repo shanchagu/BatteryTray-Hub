@@ -32,6 +32,7 @@ class Config:
     rotation_paused: bool = False
     pinned_device: str | None = None
     show_unrecognized_hid: bool = False
+    show_unknown_usb_transport: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,9 @@ def load_config(path: Path) -> Config:
         rotation_paused=_as_bool(data.get("rotation_paused")),
         pinned_device=pinned,
         show_unrecognized_hid=_as_bool(data.get("show_unrecognized_hid")),
+        show_unknown_usb_transport=_as_bool(
+            data.get("show_unknown_usb_transport")
+        ),
     )
 
 
@@ -110,6 +114,7 @@ def save_config(path: Path, config: Config) -> None:
             "rotation_paused": config.rotation_paused,
             "pinned_device": config.pinned_device,
             "show_unrecognized_hid": config.show_unrecognized_hid,
+            "show_unknown_usb_transport": config.show_unknown_usb_transport,
         },
     )
 

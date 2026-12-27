@@ -14,6 +14,8 @@ from .state import POLL_CHOICES
 
 NO_BATTERY_PROTOCOL_TEXT = "已连接（无电量协议）"
 NO_BATTERY_PROTOCOL_REASONS = {"NoProfile", "Unsupported"}
+USB_WIRED_TEXT = "USB 有线"
+USB_UNKNOWN_TEXT = "USB HID（有线/接收器未知）"
 
 
 def has_no_battery_protocol(device: Device) -> bool:
@@ -51,7 +53,20 @@ def status_text(device: Device) -> str:
     return "离线"
 
 
-def device_menu_title(device: Device) -> str:
+def transport_text(
+    device: Device, show_unknown_usb_transport: bool = False
+) -> str:
+    if (
+        show_unknown_usb_transport
+        and device.transport == USB_WIRED_TEXT
+    ):
+        return USB_UNKNOWN_TEXT
+    return device.transport or "未知"
+
+
+def device_menu_title(
+    device: Device, show_unknown_usb_transport: bool = False
+) -> str:
     """One concise, top-level branch per recognized device."""
     label = device.kind.label
     percent = f"{device.percent}%" if device.percent is not None else "电量未知"
@@ -64,7 +79,9 @@ def device_menu_title(device: Device) -> str:
         if device.charging is True:
             parts.append("充电中")
         if device.transport:
-            parts.append(device.transport)
+            parts.append(
+                transport_text(device, show_unknown_usb_transport)
+            )
         return "  ·  ".join(parts)
     if device.status is DeviceStatus.SLEEPING:
         if device.percent is not None:
@@ -75,7 +92,9 @@ def device_menu_title(device: Device) -> str:
     return f"{label}  ·  离线"
 
 
-def device_detail_lines(device: Device) -> list[str]:
+def device_detail_lines(
+    device: Device, show_unknown_usb_transport: bool = False
+) -> list[str]:
     if has_no_battery_protocol(device):
         status = NO_BATTERY_PROTOCOL_TEXT
     elif device.status is DeviceStatus.SLEEPING and device.last_seen:
@@ -88,7 +107,7 @@ def device_detail_lines(device: Device) -> list[str]:
         f"设备：{device.name}",
         f"状态：{status}",
         f"电量：{f'{device.percent}%' if device.percent is not None else '未知'}",
-        f"连接：{device.transport or '未知'}",
+        f"连接：{transport_text(device, show_unknown_usb_transport)}",
         f"充电：{charging_text(device.charging)}",
         f"更新：{fmt_time(device.updated_at) if device.updated_at else '尚无电量读数'}",
     ]
@@ -162,6 +181,7 @@ def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
         config.rotation_seconds,
         config.poll_seconds,
         config.show_unrecognized_hid,
+        config.show_unknown_usb_transport,
         autostart_enabled,
     )
 
@@ -179,6 +199,7 @@ class MenuActions:
     rescan: Callable[[], None]
     set_poll_seconds: Callable[[int], None]
     toggle_show_unrecognized: Callable[[], None]
+    toggle_show_unknown_usb_transport: Callable[[], None]
     toggle_autostart: Callable[[], None]
     quit: Callable[[], None]
 
@@ -216,11 +237,15 @@ def build_menu(
     ]
 
     for device in devices:
-        title = device_menu_title(device)
+        title = device_menu_title(
+            device, bool(config.show_unknown_usb_transport)
+        )
         if device.status is DeviceStatus.OFFLINE:
             offline_items = [
                 pystray.MenuItem(line, None, enabled=False)
-                for line in device_detail_lines(device)
+                for line in device_detail_lines(
+                    device, bool(config.show_unknown_usb_transport)
+                )
             ]
             offline_items.append(pystray.Menu.SEPARATOR)
             offline_items.append(
@@ -234,7 +259,9 @@ def build_menu(
 
         detail_items: list[pystray.MenuItem] = [
             pystray.MenuItem(line, None, enabled=False)
-            for line in device_detail_lines(device)
+            for line in device_detail_lines(
+                device, bool(config.show_unknown_usb_transport)
+            )
         ]
         detail_items.append(pystray.Menu.SEPARATOR)
         rotatable = is_rotatable(device)
@@ -311,7 +338,9 @@ def build_menu(
     for device in devices:
         pin_items.append(
             pystray.MenuItem(
-                device_menu_title(device),
+                device_menu_title(
+                    device, bool(config.show_unknown_usb_transport)
+                ),
                 _action(actions.set_pinned, device.id),
                 checked=_checked(pinned == device.id),
                 enabled=is_rotatable(device) or pinned == device.id,
@@ -348,6 +377,13 @@ def build_menu(
             "显示未识别设备",
             _action(actions.toggle_show_unrecognized),
             checked=_checked(bool(config.show_unrecognized_hid)),
+        )
+    )
+    root.append(
+        pystray.MenuItem(
+            "显示 USB 未知连接",
+            _action(actions.toggle_show_unknown_usb_transport),
+            checked=_checked(bool(config.show_unknown_usb_transport)),
         )
     )
     root.append(

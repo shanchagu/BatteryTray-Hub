@@ -31,6 +31,12 @@ foreach ($name in 'profiles', 'bridges') {
     $target = Join-Path $dist $name
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root "$name\README.md") -Destination (Join-Path $target 'README.md') -Force
+    # Public/shell builds carry only the contract README.  Local protocol
+    # rules and bridges live outside Git and must never be bundled by accident.
+    Get-ChildItem -LiteralPath $target -File -Filter '*.json' -ErrorAction SilentlyContinue |
+        Remove-Item -Force
+    Get-ChildItem -LiteralPath $target -File -Filter '*.py' -ErrorAction SilentlyContinue |
+        Remove-Item -Force
 }
 
 Write-Host "Built: $(Join-Path $dist 'BatteryTrayHub.exe')"

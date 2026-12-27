@@ -163,6 +163,7 @@ class ConfigAndPollTests(unittest.TestCase):
             rotation_paused=True,
             pinned_device="mouse:example",
             show_unrecognized_hid=True,
+            show_unknown_usb_transport=True,
         )
         save_config(path, config)
         self.assertEqual(load_config(path), config)

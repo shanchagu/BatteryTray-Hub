@@ -1,6 +1,6 @@
 # BatteryTray Hub
 
-一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.5** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
+一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.6** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库的 Hub 核心**不内置任何厂商 2.4G 电量解析分支，也不附带厂商 Profile**；仅提供通用 HID 发现 / 读写通道与外部 Profile 扩展点。未匹配规则的设备默认显示**「已连接（无电量协议）」**，这是预期降级，不是 Bug。
 
@@ -18,6 +18,7 @@
 - **合并后统一角色**：产品名 / PnP 友好名能明确识别为鼠标（例如 `Wired Gaming Mouse`）时保留鼠标；否则按键盘 Usage `0x01/0x06` > 鼠标 `0x01/0x02` > 手柄 `0x01/0x04` 或 `0x01/0x05` 的优先级决定唯一角色。同一接收器的兼容键盘集合不会把鼠标接收器改名为键盘。
 - **发现与准入解耦**：HID 枚举、ContainerId 归并和角色识别不依赖 Profile 命中；无 Profile 时只把 `BatteryPercent` 置空并标 `NoProfile`，不会跳过或丢弃鼠标 / 键盘 / 手柄 / 耳机记录。只有无法识别为上述角色的其他 HID 节点才受「显示未识别设备」开关控制。
 - **Profile 不串角色**：外部规则的 `kind` 必须匹配设备角色（或为 `other`）；删除键盘规则不会让同一接收器的鼠标规则接管，也就不会出现“键盘消失、鼠标恢复”。
+- **连接方式识别**：按 `bus_type=2` / `BTHENUM` → 蓝牙 HID；Profile 显式 `"transport": "2.4g"` → 2.4G 接收器；产品名含 `2.4G` / `Wireless Receiver` → 2.4G 接收器；其余 USB HID → USB 有线。菜单可选「显示 USB 未知连接」把最后的兜底显示为“USB HID（有线/接收器未知）”。
 - **名称 / 角色回退**：Profile 名称 > 非泛化产品串 > Windows PnP 友好名 > 角色默认名（`2.4G 鼠标/键盘/手柄/耳机`），不会把 `USB DEVICE` 之类占位名直接展示到主菜单。
 - **键盘兜底扫描**：角色识别同时检查 `UsagePage 0x01 / Usage 0x06` 键盘集合、PnP 友好名 / 产品串中的角色关键字，以及同一接收器的 Consumer Control 关联节点；即使某个 HID 句柄被占用、PnP 映射缺失，也会走路径回退而不是静默漏扫。
 - **统计口径**：主菜单标题的「已识别」直接取最终过滤 / 合并后的渲染列表长度；「已接入」取其中 `status∈{online,sleeping}` 的数量，不再引用可能包含隐藏设备或未合并子项的缓存计数。
@@ -117,7 +118,7 @@ UnifiedDeviceBattery(
 )
 ```
 
-- `transport`：`BluetoothHfp / BluetoothBle / Dongle24G`。
+- `transport`：`BluetoothHfp / BluetoothBle / BluetoothHid / Dongle24G / UsbWired`，展示为蓝牙 HFP / 蓝牙 BLE / 蓝牙 HID / 2.4G 接收器 / USB 有线。
 - `confidence`：HID Profile / BLE 主动读取为 High，HFP 缓存为 Medium，无当前读数为 Low。
 - `connection_state`：`Connected / Disconnected`；`is_connected` 是它的只读属性。
 - `status_reason`：`Ok / NoProfile / Unsupported / Disconnected`。
@@ -126,7 +127,7 @@ UnifiedDeviceBattery(
 
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.14.0/BatteryTrayHub-v2.0.5-win64.zip) 下载 `BatteryTrayHub-v2.0.5-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.15.0/BatteryTrayHub-v2.0.6-win64.zip) 下载 `BatteryTrayHub-v2.0.6-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
 
 运行时数据默认写在程序旁的 `data/`（不可写时退到 `%LOCALAPPDATA%\BatteryTrayHubData`）。**从 v1.x 升级到 v2.0.0：** 之前内置的双飞燕 / Compx / 飞智等 2.4G 适配已从核心移除；需要继续读取这些设备时，请按上面的契约把自己的规则放进 `profiles/`，或使用外部桥接。未提供规则时设备仍然显示，但电量为未知。
 

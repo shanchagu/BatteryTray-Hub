@@ -2,7 +2,7 @@
 
 | 通道 / 设备 | 版本 | 电量来源 | 是否内置厂商协议 | 无数据 / 降级行为 |
 | --- | --- | --- | --- | --- |
-| BatteryTray Hub | v2.0.5 | HFP、可选 BLE、通用 HID 规则引擎 | **否（2.4G 私有协议全部外置）** | 无匹配 Profile 或读取失败时显示「已连接（无电量协议）」；未识别 HID 默认隐藏 |
+| BatteryTray Hub | v2.0.6 | HFP、可选 BLE、通用 HID 规则引擎 | **否（2.4G 私有协议全部外置）** | 无匹配 Profile 或读取失败时显示「已连接（无电量协议）」；未识别 HID 默认隐藏 |
 | 经典蓝牙耳机（WH-CH520 实测） | v1.4.0 起 | Windows HFP 缓存 `DEVPKEY_Bluetooth_Battery` | 是（HFP 属于 Windows 标准缓存） | 断开即离线；属性缺失时在线显示「已连接（无电量协议）」 |
 | BLE GATT 外设 | v1.5.0 起，默认关闭 | 可选 `bleak` 读取 `0x180F` / `0x2A19` | 是（GATT 标准服务） | 不再广播 / 读取失败 → 离线；默认包不启用 |
 | 2.4G 鼠标、键盘、手柄 | v2.0.0 起外置 | 外部 `profiles/*.json` 规则 | **否** | 未匹配 → `Connected / null / NoProfile`；匹配但读取失败 / 越界 / 拒绝访问 → `Unsupported` |

@@ -48,7 +48,9 @@ def _reading_rank(record: UnifiedDeviceBattery) -> tuple[int, int, datetime, int
     transport_priority = {
         BatteryTransport.BluetoothBle: 3,
         BatteryTransport.BluetoothHfp: 2,
+        BatteryTransport.BluetoothHid: 2,
         BatteryTransport.Dongle24G: 1,
+        BatteryTransport.UsbWired: 1,
     }[record.transport]
     return (
         (

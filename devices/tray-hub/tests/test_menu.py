@@ -45,7 +45,7 @@ class FakeProvider:
 
 
 def noop_actions() -> MenuActions:
-    return MenuActions(*([lambda *args: None] * 11))
+    return MenuActions(*([lambda *args: None] * 12))
 
 
 class MenuTests(unittest.TestCase):
@@ -224,6 +224,7 @@ class MenuTests(unittest.TestCase):
             rescan=record("rescan"),
             set_poll_seconds=record("poll"),
             toggle_show_unrecognized=record("show-unknown"),
+            toggle_show_unknown_usb_transport=record("show-usb-unknown"),
             toggle_autostart=record("autostart"),
             quit=record("quit"),
         )
@@ -241,6 +242,7 @@ class MenuTests(unittest.TestCase):
         }
         refresh_items["60 秒"](None)
         items["显示未识别设备"](None)
+        items["显示 USB 未知连接"](None)
         self.assertEqual(
             calls,
             [
@@ -251,6 +253,7 @@ class MenuTests(unittest.TestCase):
                 ("rotation", (300,)),
                 ("poll", (60,)),
                 ("show-unknown", ()),
+                ("show-usb-unknown", ()),
             ],
         )
 
@@ -274,6 +277,39 @@ class MenuTests(unittest.TestCase):
         self.assertIn("提示：键盘休眠", lines)
         mouse = self.hub.get_device("mouse")
         self.assertIn("充电：充电状态未知", device_detail_lines(mouse))
+
+    def test_unknown_usb_transport_switch_changes_detail_label(self):
+        self.provider.observations = [
+            DeviceObservation(
+                id="usb-keyboard",
+                name="USB Keyboard",
+                kind=DeviceKind.KEYBOARD,
+                percent=80,
+                charging=False,
+                transport="USB 有线",
+                present=True,
+            )
+        ]
+        self.hub.poll_all(1001.0)
+        keyboard = self.hub.get_device("usb-keyboard")
+        self.assertIn("连接：USB 有线", device_detail_lines(keyboard))
+        self.assertIn(
+            "连接：USB HID（有线/接收器未知）",
+            device_detail_lines(keyboard, True),
+        )
+        self.hub.config.show_unknown_usb_transport = True
+        menu = build_menu(self.hub, noop_actions(), autostart_enabled=False)
+        self.assertIn("显示 USB 未知连接", self.labels(menu))
+        keyboard_item = next(
+            item
+            for item in menu.items
+            if "USB HID（有线/接收器未知）" in str(item.text)
+        )
+        detail = [str(item.text) for item in keyboard_item.submenu.items]
+        self.assertIn(
+            "连接：USB HID（有线/接收器未知）",
+            detail,
+        )
 
 
 class TooltipTests(unittest.TestCase):

@@ -83,6 +83,20 @@ def _kind(value: object) -> DeviceKind:
         raise ProfileError(f"unknown device kind {value!r}") from exc
 
 
+def _transport(value: object) -> str:
+    """Optional explicit transport metadata; battery rules stay unchanged."""
+    text = str(value or "").strip().casefold()
+    if not text:
+        return ""
+    if text in {"2.4g", "2.4ghz", "2.4_g", "dongle24g", "dongle_24g", "wireless"}:
+        return "2.4g"
+    if text in {"usb", "wired", "usb_wired"}:
+        return "wired"
+    if text in {"bluetooth", "bluetooth_hid", "bt"}:
+        return "bluetooth"
+    raise ProfileError("transport must be '2.4g', 'wired' or 'bluetooth'")
+
+
 @dataclass(frozen=True)
 class ReportQuery:
     usage_page: int
@@ -112,6 +126,7 @@ class BatteryProfile:
     query: ReportQuery | None
     report_length: int
     source: str
+    transport: str = ""
 
     def matches(self, vid: int, pid: int, entries: tuple[dict, ...]) -> bool:
         if self.vid != vid or self.pid != pid:
@@ -222,6 +237,7 @@ def parse_profile(data: object, *, fallback_id: str, source: str = "") -> Batter
         query=query,
         report_length=report_length,
         source=source,
+        transport=_transport(data.get("transport")),
     )
 
 

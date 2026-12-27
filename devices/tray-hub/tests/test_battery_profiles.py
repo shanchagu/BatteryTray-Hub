@@ -107,6 +107,27 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(profile.pid, 0x5678)
         self.assertEqual(profile.usage_page, 0xFF00)
 
+    def test_transport_metadata_is_optional_and_validated(self):
+        self.assertEqual(parse_profile(MINIMAL, fallback_id="test").transport, "")
+        explicit = parse_profile(
+            dict(MINIMAL, transport="2.4G"),
+            fallback_id="test",
+        )
+        self.assertEqual(explicit.transport, "2.4g")
+        self.assertEqual(
+            parse_profile(dict(MINIMAL, transport="usb"), fallback_id="test").transport,
+            "wired",
+        )
+        self.assertEqual(
+            parse_profile(
+                dict(MINIMAL, transport="bluetooth"),
+                fallback_id="test",
+            ).transport,
+            "bluetooth",
+        )
+        with self.assertRaises(ProfileError):
+            parse_profile(dict(MINIMAL, transport="serial"), fallback_id="test")
+
 
 class StoreTests(unittest.TestCase):
     def setUp(self):

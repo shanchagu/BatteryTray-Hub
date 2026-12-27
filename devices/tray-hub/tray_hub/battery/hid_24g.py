@@ -116,6 +116,30 @@ def _path_key(path: bytes | str) -> bytes:
     return path if isinstance(path, bytes) else path.encode("utf-8")
 
 
+def _is_bluetooth_hid_entry(entry: dict) -> bool:
+    try:
+        if int(entry.get("bus_type")) == 2:
+            return True
+    except (TypeError, ValueError):
+        pass
+    path = _path_text(entry.get("path", "")).upper()
+    return (
+        "BTHENUM" in path
+        or "00001124-0000-1000-8000-00805F9B34FB" in path
+    )
+
+
+def _product_marks_24g(entry: dict) -> bool:
+    text = str(entry.get("product_string") or "").casefold()
+    if not text:
+        return False
+    return (
+        "2.4g" in text
+        or "wireless receiver" in text
+        or "无线接收器" in text
+    )
+
+
 def _close(dev: object | None) -> None:
     if dev is None:
         return
@@ -559,6 +583,7 @@ class _HidState:
     source_node_id: str
     name: str
     kind: DeviceKind
+    transport: BatteryTransport = BatteryTransport.Dongle24G
     role: DeviceKind = DeviceKind.OTHER
     recognized: bool = True
     connected: bool = True
@@ -615,6 +640,31 @@ class Hid24GBatteryProvider:
             if serial:
                 return serial
         return ""
+
+    @staticmethod
+    def _group_transport(
+        group: HidGroup, profile: BatteryProfile | None
+    ) -> BatteryTransport:
+        # 1. Bluetooth HID is the only reliably distinguishable bus type.
+        for entry in group.entries:
+            if _is_bluetooth_hid_entry(entry):
+                return BatteryTransport.BluetoothHid
+        # 2. An explicit local profile declaration wins over product-name
+        #    guesses (a 2.4G receiver may identify itself as "Wired ...").
+        if profile is not None:
+            if profile.transport == "2.4g":
+                return BatteryTransport.Dongle24G
+            if profile.transport == "wired":
+                return BatteryTransport.UsbWired
+            if profile.transport == "bluetooth":
+                return BatteryTransport.BluetoothHid
+        # 3. Common 2.4G receiver product names.
+        for entry in group.entries:
+            if _product_marks_24g(entry):
+                return BatteryTransport.Dongle24G
+        # 4. USB HID without stronger evidence: report as wired.  The menu can
+        #    optionally show the more honest unknown label.
+        return BatteryTransport.UsbWired
 
     def _logical_key(self, group: HidGroup, role: DeviceKind) -> str:
         serial = self._serial(group)
@@ -984,7 +1034,7 @@ class Hid24GBatteryProvider:
         return UnifiedDeviceBattery(
             device_key=state.logical_key,
             display_name=state.name,
-            transport=BatteryTransport.Dongle24G,
+            transport=state.transport,
             battery_percent=state.percent if has_reading else None,
             confidence=(
                 BatteryConfidence.High if has_reading else BatteryConfidence.Low
@@ -1166,7 +1216,7 @@ class Hid24GBatteryProvider:
                 UnifiedDeviceBattery(
                     device_key=state.logical_key,
                     display_name=state.name,
-                    transport=BatteryTransport.Dongle24G,
+                    transport=state.transport,
                     battery_percent=None,
                     confidence=BatteryConfidence.Low,
                     connection_state=BatteryConnectionState.Disconnected,
@@ -1191,6 +1241,7 @@ class Hid24GBatteryProvider:
             name = self._display_name(group, profile, role)
             kind = profile.kind if profile is not None else role
             recognized = profile is not None or role is not DeviceKind.OTHER
+            transport = self._group_transport(group, profile)
             logical_key = self._logical_key(group, role)
             previous = self._states.get(key)
             migrated_session = False
@@ -1230,6 +1281,7 @@ class Hid24GBatteryProvider:
                     name=name,
                     kind=kind,
                     role=role,
+                    transport=transport,
                     recognized=recognized,
                 )
                 self._schedule(state, now)
@@ -1259,10 +1311,12 @@ class Hid24GBatteryProvider:
             old_connected = previous.connected
             old_source = previous.source_node_id
             old_group_id = previous.group.group_id
+            old_transport = previous.transport
             changed = (
                 old_profile != new_profile
                 or old_source != source
                 or old_group_id != group.group_id
+                or old_transport != transport
                 or migrated_session
             )
             logical_migrated = old_logical_key != logical_key
@@ -1280,6 +1334,7 @@ class Hid24GBatteryProvider:
             previous.name = name
             previous.kind = kind
             previous.role = role
+            previous.transport = transport
             previous.recognized = recognized
             self._states[key] = previous
 
@@ -1373,6 +1428,7 @@ class Hid24GBatteryProvider:
                         profile.id if profile is not None else "",
                         group.child_device_paths,
                         group.usage_pairs,
+                        self._group_transport(group, profile).value,
                     )
                     for key, (group, profile) in self._discover().items()
                 )

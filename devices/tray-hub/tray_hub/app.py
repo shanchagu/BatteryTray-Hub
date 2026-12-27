@@ -293,6 +293,9 @@ class TrayApp:
             rescan=self._on_rescan,
             set_poll_seconds=self._on_set_poll_seconds,
             toggle_show_unrecognized=self._on_toggle_show_unrecognized,
+            toggle_show_unknown_usb_transport=(
+                self._on_toggle_show_unknown_usb_transport
+            ),
             toggle_autostart=self._on_toggle_autostart,
             quit=self._on_quit,
         )
@@ -448,6 +451,17 @@ class TrayApp:
         self._save_config()
         self.logger.info(
             "show unrecognized HID -> %s", self.hub.config.show_unrecognized_hid
+        )
+        self.wake_event.set()
+
+    def _on_toggle_show_unknown_usb_transport(self) -> None:
+        self.hub.config.show_unknown_usb_transport = not bool(
+            self.hub.config.show_unknown_usb_transport
+        )
+        self._save_config()
+        self.logger.info(
+            "show unknown USB transport -> %s",
+            self.hub.config.show_unknown_usb_transport,
         )
         self.wake_event.set()
 
@@ -699,6 +713,7 @@ def run_selftest() -> int:
             rescan=lambda: None,
             set_poll_seconds=lambda seconds: None,
             toggle_show_unrecognized=lambda: None,
+            toggle_show_unknown_usb_transport=lambda: None,
             toggle_autostart=lambda: None,
             quit=lambda: None,
         )

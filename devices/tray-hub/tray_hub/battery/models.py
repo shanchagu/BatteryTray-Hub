@@ -14,14 +14,18 @@ class BatteryTransport(str, Enum):
 
     BluetoothHfp = "bluetooth_hfp"
     BluetoothBle = "bluetooth_ble"
+    BluetoothHid = "bluetooth_hid"
     Dongle24G = "dongle_24g"
+    UsbWired = "usb_wired"
 
     @property
     def label(self) -> str:
         return {
             BatteryTransport.BluetoothHfp: "蓝牙 HFP",
             BatteryTransport.BluetoothBle: "蓝牙 BLE",
+            BatteryTransport.BluetoothHid: "蓝牙 HID",
             BatteryTransport.Dongle24G: "2.4G 接收器",
+            BatteryTransport.UsbWired: "USB 有线",
         }[self]
 
 
