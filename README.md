@@ -1,5 +1,11 @@
 # 鼠标电量托盘（MouseBatteryTray）v1.3.0
 
+> 本仓库包含两个独立的 Windows 任务栏托盘小工具，互不依赖，各自有独立的 `build.ps1`、`requirements.txt` 与 `README.md`：
+> - **鼠标电量托盘**（MouseBatteryTray，本目录）：无线鼠标电量，说明见下文。
+> - **键盘电量托盘**（KeyboardBatteryTray v1.0.0，源码在 [`keyboard/`](keyboard/README.md)）：Compx `3554:FA09` 2.4G 键盘接收器电量。
+>
+> 两个工具的安装包都在 [Releases](https://github.com/shanchagu/OVO/releases) 下载；二进制不入库。
+
 不启动 Bloody「无线鼠标电竞助手」，也能在 Windows 任务栏托盘直接看到无线鼠标电量。托盘图标是**透明底的大号白色数字**（接近系统自带数字的观感），底部有一条约 2px 的状态色条；没有底色块，也没有额外文字。
 
 ![托盘图标状态预览](docs/tray-icons-preview.png)
