@@ -236,10 +236,9 @@ class ProviderTests(unittest.TestCase):
         provider = HeadsetProvider(reader)
         self.assertEqual(provider.topology_signature(), (WH_ADDRESS,))
 
-    def test_default_providers_registers_headset_after_mouse_and_keyboard(self):
+    def test_default_providers_registers_one_unified_facade(self):
         providers = default_providers()
-        self.assertEqual([provider.id for provider in providers], ["mouse", "keyboard", "headset"])
-        self.assertIsInstance(providers[2], HeadsetProvider)
+        self.assertEqual([provider.id for provider in providers], ["unified"])
 
 
 class HubIntegrationTests(unittest.TestCase):

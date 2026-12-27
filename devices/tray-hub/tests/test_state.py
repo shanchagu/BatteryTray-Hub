@@ -146,7 +146,7 @@ class ConfigAndPollTests(unittest.TestCase):
         self.assertEqual(Config().rotation_seconds, 30)
         path = self.root / "config.json"
         config = Config(
-            poll_minutes=60,
+            poll_seconds=60,
             rotation_seconds=60,
             rotation_enabled=True,
             rotation_paused=True,
@@ -158,12 +158,12 @@ class ConfigAndPollTests(unittest.TestCase):
 
     def test_config_invalid_and_legacy_values(self):
         bad = self.root / "bad.json"
-        bad.write_text(json.dumps({"poll_minutes": 7}), encoding="utf-8")
+        bad.write_text(json.dumps({"poll_seconds": 7}), encoding="utf-8")
         self.assertEqual(load_config(bad), Config())
         bad.write_text(
             json.dumps(
                 {
-                    "poll_minutes": 15,
+                    "poll_seconds": 30,
                     "rotation_seconds": 9,
                     "rotation_enabled": "yes",
                     "rotation_paused": "yes",
@@ -173,8 +173,12 @@ class ConfigAndPollTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        self.assertEqual(load_config(bad), Config(poll_minutes=15))
+        self.assertEqual(load_config(bad), Config(poll_seconds=30))
         self.assertFalse(load_config(bad).rotation_enabled)
+        # Pre-unified configs stored poll_minutes.  They are not reinterpreted
+        # as seconds: the fallback timer starts at the new 45-second default.
+        bad.write_text(json.dumps({"poll_minutes": 15}), encoding="utf-8")
+        self.assertEqual(load_config(bad).poll_seconds, 45)
         # The old 3/4/5-second presets (including the previous 4s default)
         # fall back to the new 30-second default.
         for old_seconds in (3, 4, 5):
@@ -215,27 +219,27 @@ class ConfigAndPollTests(unittest.TestCase):
         self.assertEqual(load_persisted(path), PersistedState())
 
     def test_adaptive_poll_interval(self):
-        config = Config(poll_minutes=30)
-        self.assertEqual(next_poll_seconds([make_device("a", 70)], config), 1800)
-        self.assertEqual(next_poll_seconds([make_device("a", 15)], config), 300)
-        self.assertEqual(next_poll_seconds([make_device("a", 16)], config), 1800)
-        self.assertEqual(next_poll_seconds([make_device("a", 9)], config), 300)
-        self.assertEqual(next_poll_seconds([], config), 120)
+        config = Config(poll_seconds=45)
+        self.assertEqual(next_poll_seconds([make_device("a", 70)], config), 45)
+        self.assertEqual(next_poll_seconds([make_device("a", 15)], config), 30)
+        self.assertEqual(next_poll_seconds([make_device("a", 16)], config), 45)
+        self.assertEqual(next_poll_seconds([make_device("a", 9)], config), 30)
+        self.assertEqual(next_poll_seconds([], config), 30)
         self.assertEqual(
             next_poll_seconds([make_device("a", 70, status=DeviceStatus.SLEEPING)], config),
-            120,
+            30,
         )
         self.assertEqual(
             next_poll_seconds([make_device("a", 70, status=DeviceStatus.OFFLINE)], config),
-            120,
+            30,
         )
         self.assertEqual(
-            next_poll_seconds([make_device("a", 9, charging=True)], Config(poll_minutes=10)),
-            600,
+            next_poll_seconds([make_device("a", 9, charging=True)], Config(poll_seconds=60)),
+            60,
         )
         self.assertEqual(
-            next_poll_seconds([make_device("a", 9, charging=None)], Config(poll_minutes=10)),
-            300,
+            next_poll_seconds([make_device("a", 9, charging=None)], Config(poll_seconds=60)),
+            30,
         )
 
 

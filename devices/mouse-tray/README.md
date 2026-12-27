@@ -1,7 +1,7 @@
 # 鼠标电量托盘（MouseBatteryTray）v1.3.0（已并入 BatteryTray Hub）
 
 > [!IMPORTANT]
-> **本工具已并入 [BatteryTray Hub（当前 v1.4.0）](../tray-hub/README.md)。** 新用户请直接使用 Hub：一个托盘同时管理鼠标、键盘和蓝牙耳机，并为以后接入手柄预留了接口。Hub 的鼠标电量读取已内置本工具的协议与适配逻辑（`devices/tray-hub/providers/mouse.py`）；本目录仅保留为旧版独立工具、回滚入口和协议参考。旧版独立安装包仍可在 [v1.4.0 Release](https://github.com/shanchagu/OVO/releases/tag/v1.4.0) 找到，新安装不再推荐单独使用它。
+> **本工具已并入 [BatteryTray Hub（当前 v1.5.0）](../tray-hub/README.md)。** 新用户请直接使用 Hub：统一电量层会自动发现用户已支持的 2.4G 接收器、蓝牙耳机和可选 BLE 设备。Hub 的双飞燕协议实现位于 `devices/tray-hub/tray_hub/battery/hid_24g.py`，旧 `providers/mouse.py` 仅保留作协议参考；本目录仍用于回滚、单独使用和协议对照。旧版独立安装包保留在历史 Release，新安装不再推荐单独使用它。
 
 不启动 Bloody「无线鼠标电竞助手」，也能在 Windows 任务栏托盘直接看到无线鼠标电量。托盘图标是**透明底的大号白色数字**（接近系统自带数字的观感），底部有一条约 2px 的状态色条；没有底色块，也没有额外文字。
 

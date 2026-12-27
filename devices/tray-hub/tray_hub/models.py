@@ -86,6 +86,9 @@ class DeviceObservation:
     receiver this stays true while the paired mouse/keyboard sleeps).  A fresh
     battery reading has ``percent`` set; a sleeping device has ``present=True``
     and ``percent=None``.  An unplugged receiver has ``present=False``.
+    ``online_only`` marks a device that is confirmed connected but has no
+    usable battery channel (e.g. HFP unavailable or HID access denied): the hub
+    shows it online with an unknown percentage and must not reuse a stale one.
     """
 
     id: str
@@ -96,6 +99,7 @@ class DeviceObservation:
     transport: str
     present: bool
     note: str = ""
+    online_only: bool = False
 
 
 def clean_percent(value: object) -> int | None:
@@ -131,6 +135,21 @@ def apply_observation(
             updated_at=now,
             status=DeviceStatus.ONLINE,
             last_seen=now,
+            note=observation.note,
+        )
+
+    if observation.present and observation.online_only:
+        return Device(
+            **common,
+            percent=None,
+            charging=(
+                observation.charging
+                if observation.charging is not None
+                else (previous.charging if previous else None)
+            ),
+            updated_at=previous.updated_at if previous else None,
+            status=DeviceStatus.ONLINE,
+            last_seen=previous.last_seen if previous else None,
             note=observation.note,
         )
 

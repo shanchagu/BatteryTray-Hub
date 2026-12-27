@@ -133,7 +133,7 @@ def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
         config.rotation_paused,
         config.rotation_enabled,
         config.rotation_seconds,
-        config.poll_minutes,
+        config.poll_seconds,
         autostart_enabled,
     )
 
@@ -148,7 +148,7 @@ class MenuActions:
     set_pinned: Callable[[str | None], None]
     refresh_device: Callable[[str], None]
     rescan: Callable[[], None]
-    set_poll_minutes: Callable[[int], None]
+    set_poll_seconds: Callable[[int], None]
     toggle_autostart: Callable[[], None]
     quit: Callable[[], None]
 
@@ -286,12 +286,12 @@ def build_menu(
             pystray.Menu(
                 *[
                     pystray.MenuItem(
-                        f"{minutes} 分钟",
-                        _action(actions.set_poll_minutes, minutes),
-                        checked=_checked(config.poll_minutes == minutes),
+                        f"{seconds} 秒",
+                        _action(actions.set_poll_seconds, seconds),
+                        checked=_checked(config.poll_seconds == seconds),
                         radio=True,
                     )
-                    for minutes in POLL_CHOICES
+                    for seconds in POLL_CHOICES
                 ]
             ),
         )

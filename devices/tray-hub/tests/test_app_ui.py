@@ -86,7 +86,7 @@ def make_stub(rotation_enabled=False):
     hub = DeviceHub(
         [FakeProvider()],
         Config(
-            poll_minutes=30,
+            poll_seconds=45,
             rotation_enabled=rotation_enabled,
         ),
     )

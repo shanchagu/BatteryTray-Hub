@@ -124,6 +124,25 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(device.percent, 85)
         self.assertEqual(device.updated_at, 100.0)
 
+    def test_online_only_clears_old_percentage_but_keeps_device_online(self):
+        online = apply_observation(None, observation(), now=100.0)
+        unknown = apply_observation(
+            online,
+            observation(
+                percent=None,
+                charging=None,
+                note="HFP 不可用 / --",
+                online_only=True,
+            ),
+            now=110.0,
+        )
+        self.assertEqual(unknown.status, DeviceStatus.ONLINE)
+        self.assertIsNone(unknown.percent)
+        self.assertEqual(unknown.updated_at, 100.0)
+        self.assertEqual(unknown.last_seen, 100.0)
+        self.assertEqual(unknown.note, "HFP 不可用 / --")
+        self.assertFalse(is_rotatable(unknown))
+
     def test_kind_labels_badges_and_order(self):
         kinds = [
             DeviceKind.MOUSE,

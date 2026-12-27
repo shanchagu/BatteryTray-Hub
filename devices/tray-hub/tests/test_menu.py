@@ -56,7 +56,7 @@ class MenuTests(unittest.TestCase):
                 obs("keyboard", DeviceKind.KEYBOARD, 80),
             ]
         )
-        self.hub = DeviceHub([self.provider], Config(poll_minutes=30))
+        self.hub = DeviceHub([self.provider], Config(poll_seconds=45))
         self.hub.poll_all(1000.0)
 
     def labels(self, menu):
@@ -182,7 +182,7 @@ class MenuTests(unittest.TestCase):
             set_pinned=record("pin"),
             refresh_device=record("refresh"),
             rescan=record("rescan"),
-            set_poll_minutes=record("poll"),
+            set_poll_seconds=record("poll"),
             toggle_autostart=record("autostart"),
             quit=record("quit"),
         )
@@ -198,7 +198,7 @@ class MenuTests(unittest.TestCase):
         refresh_items = {
             str(i.text): i for i in items["电量刷新间隔"].submenu.items
         }
-        refresh_items["60 分钟"](None)
+        refresh_items["60 秒"](None)
         self.assertEqual(
             calls,
             [
@@ -241,7 +241,7 @@ class TooltipTests(unittest.TestCase):
                 obs("keyboard", DeviceKind.KEYBOARD, 80),
             ]
         )
-        self.hub = DeviceHub([self.provider], Config(poll_minutes=30))
+        self.hub = DeviceHub([self.provider], Config(poll_seconds=45))
         self.hub.poll_all(1000.0)
 
     def test_basic_tooltip(self):
@@ -315,7 +315,7 @@ class TooltipTests(unittest.TestCase):
                 obs("gamepad", DeviceKind.GAMEPAD, None, present=False),
             ]
         )
-        hub = DeviceHub([provider], Config(poll_minutes=30))
+        hub = DeviceHub([provider], Config(poll_seconds=45))
         hub.poll_all(1000.0)
         provider.observations[1] = obs(
             "keyboard", DeviceKind.KEYBOARD, None, present=True, note="休眠"

@@ -16,19 +16,17 @@ from .scheduler import (
     ROTATION_CHOICES,
 )
 
-DEFAULT_POLL_MINUTES = 30
-POLL_CHOICES = (10, 15, 30, 60)
-LOW_POLL_MINUTES = 5
-# A sleeping keyboard (or an offline receiver that may be replugged) should
-# come back quickly, so any non-online entry caps the timer at two minutes.
-UNKNOWN_POLL_MINUTES = 2
+DEFAULT_POLL_SECONDS = 45
+POLL_CHOICES = (30, 45, 60)
+# Low-battery and sleeping/offline entries use the fastest allowed fallback.
+FAST_POLL_SECONDS = 30
 ALERT_LEVELS = (15, 10)
 REARM_LEVEL = 17
 
 
 @dataclass
 class Config:
-    poll_minutes: int = DEFAULT_POLL_MINUTES
+    poll_seconds: int = DEFAULT_POLL_SECONDS
     rotation_seconds: int = DEFAULT_ROTATION_SECONDS
     rotation_enabled: bool = DEFAULT_ROTATION_ENABLED
     rotation_paused: bool = False
@@ -67,11 +65,11 @@ def load_config(path: Path) -> Config:
         return Config()
 
     try:
-        poll_minutes = int(data.get("poll_minutes", DEFAULT_POLL_MINUTES))
+        poll_seconds = int(data.get("poll_seconds", DEFAULT_POLL_SECONDS))
     except (ValueError, TypeError):
-        poll_minutes = DEFAULT_POLL_MINUTES
-    if poll_minutes not in POLL_CHOICES:
-        poll_minutes = DEFAULT_POLL_MINUTES
+        poll_seconds = DEFAULT_POLL_SECONDS
+    if poll_seconds not in POLL_CHOICES:
+        poll_seconds = DEFAULT_POLL_SECONDS
 
     try:
         rotation_seconds = int(data.get("rotation_seconds", DEFAULT_ROTATION_SECONDS))
@@ -85,7 +83,7 @@ def load_config(path: Path) -> Config:
         pinned = None
 
     return Config(
-        poll_minutes=poll_minutes,
+        poll_seconds=poll_seconds,
         rotation_seconds=rotation_seconds,
         rotation_enabled=_as_bool(data.get("rotation_enabled")),
         rotation_paused=_as_bool(data.get("rotation_paused")),
@@ -104,7 +102,7 @@ def save_config(path: Path, config: Config) -> None:
     save_json_atomic(
         path,
         {
-            "poll_minutes": config.poll_minutes,
+            "poll_seconds": config.poll_seconds,
             "rotation_seconds": config.rotation_seconds,
             "rotation_enabled": config.rotation_enabled,
             "rotation_paused": config.rotation_paused,
@@ -202,16 +200,14 @@ def evaluate_alerts(
 
 
 def next_poll_seconds(devices: list[Device], config: Config) -> float:
-    """Adaptive polling: low -> 5 min, any sleeping/offline -> 2 min."""
-    if not devices:
-        minutes = min(config.poll_minutes, UNKNOWN_POLL_MINUTES)
-    elif any(is_urgent(device) for device in devices):
-        minutes = min(config.poll_minutes, LOW_POLL_MINUTES)
-    elif any(device.status is not DeviceStatus.ONLINE for device in devices):
-        minutes = min(config.poll_minutes, UNKNOWN_POLL_MINUTES)
-    else:
-        minutes = config.poll_minutes
-    return float(minutes * 60)
+    """Fallback every 30-60 s; urgent / sleeping / offline use 30 s."""
+    if (
+        not devices
+        or any(is_urgent(device) for device in devices)
+        or any(device.status is not DeviceStatus.ONLINE for device in devices)
+    ):
+        return float(min(config.poll_seconds, FAST_POLL_SECONDS))
+    return float(config.poll_seconds)
 
 
 class AlertTracker:

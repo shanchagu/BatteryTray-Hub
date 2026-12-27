@@ -103,6 +103,9 @@ class DeviceHub:
         """Earliest epoch at which the worker must wake for a state change."""
         with self._lock:
             due = min(self.scheduler.next_due(now), self._next_poll_at)
+            provider_due = self._provider_next_due(now)
+            if provider_due is not None:
+                due = min(due, provider_due)
             for device in self._devices.values():
                 if (
                     device.status is DeviceStatus.SLEEPING
@@ -110,6 +113,24 @@ class DeviceHub:
                 ):
                     due = min(due, device.last_seen + self.offline_after_seconds)
             return due
+
+    def _provider_next_due(self, now: float) -> float | None:
+        """Earliest delayed-first-read / fast-fallback deadline from providers."""
+        due: list[float] = []
+        for provider in self.providers:
+            hook = getattr(provider, "next_due", None)
+            if hook is None:
+                continue
+            try:
+                value = hook(now)
+            except Exception:
+                self.logger.exception(
+                    "provider %s next_due failed", getattr(provider, "id", "?")
+                )
+                continue
+            if value is not None:
+                due.append(float(value))
+        return min(due) if due else None
 
     # ----- polling / state machine ---------------------------------------
     def _poll_provider(self, provider: object, now: float) -> tuple[list[DeviceObservation], bool]:
@@ -130,11 +151,20 @@ class DeviceHub:
             valid.append(observation)
         return valid, True
 
-    def poll_all(self, now: float) -> list[AlertEvent]:
+    def poll_all(self, now: float, *, force: bool = False) -> list[AlertEvent]:
         """Poll every provider and apply the observations atomically."""
         results: list[tuple[str, list[DeviceObservation], bool]] = []
         for index, provider in enumerate(self.providers):
             provider_id = str(getattr(provider, "id", f"provider-{index}"))
+            if force:
+                request_refresh = getattr(provider, "request_refresh", None)
+                if request_refresh is not None:
+                    try:
+                        request_refresh()
+                    except Exception:
+                        self.logger.exception(
+                            "provider %s request_refresh failed", provider_id
+                        )
             observations, ok = self._poll_provider(provider, now)
             results.append((provider_id, observations, ok))
 
@@ -176,9 +206,13 @@ class DeviceHub:
                     events.extend(self._alerts.evaluate(device))
 
             self._refresh_scheduler_locked(now)
-            self._next_poll_at = now + next_poll_seconds(
+            next_poll = now + next_poll_seconds(
                 list(self._devices.values()), self.config
             )
+            provider_due = self._provider_next_due(now)
+            if provider_due is not None:
+                next_poll = min(next_poll, provider_due)
+            self._next_poll_at = next_poll
         return events
 
     def expire(self, now: float) -> bool:
@@ -242,11 +276,11 @@ class DeviceHub:
             self.scheduler.set_interval(seconds, now)
             self.config.rotation_seconds = int(seconds)
 
-    def set_poll_minutes(self, minutes: int) -> None:
-        if minutes not in POLL_CHOICES:
+    def set_poll_seconds(self, seconds: int) -> None:
+        if seconds not in POLL_CHOICES:
             raise ValueError(f"poll interval must be one of {POLL_CHOICES}")
         with self._lock:
-            self.config.poll_minutes = int(minutes)
+            self.config.poll_seconds = int(seconds)
             self._next_poll_at = 0.0
 
     def set_pinned(self, device_id: str | None, now: float) -> bool:

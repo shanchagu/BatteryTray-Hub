@@ -1,0 +1,3 @@
+# Optional BLE GATT bypass.  The default build does not install or bundle it.
+# Enable with BATTERY_HUB_BLE=1 after installing this file.
+bleak==0.22.3

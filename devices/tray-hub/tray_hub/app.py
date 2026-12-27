@@ -290,7 +290,7 @@ class TrayApp:
             set_pinned=self._on_set_pinned,
             refresh_device=self._on_refresh_device,
             rescan=self._on_rescan,
-            set_poll_minutes=self._on_set_poll_minutes,
+            set_poll_seconds=self._on_set_poll_seconds,
             toggle_autostart=self._on_toggle_autostart,
             quit=self._on_quit,
         )
@@ -423,13 +423,13 @@ class TrayApp:
         self._force_poll = True
         self.wake_event.set()
 
-    def _on_set_poll_minutes(self, minutes: int) -> None:
+    def _on_set_poll_seconds(self, seconds: int) -> None:
         try:
-            self.hub.set_poll_minutes(minutes)
+            self.hub.set_poll_seconds(seconds)
         except ValueError:
             return
         self._save_config()
-        self.logger.info("battery poll interval -> %dmin", minutes)
+        self.logger.info("battery fallback poll interval -> %ds", seconds)
         self.wake_event.set()
 
     def _on_toggle_autostart(self) -> None:
@@ -472,10 +472,10 @@ class TrayApp:
                 parts.append(("error", getattr(provider, "id", f"provider-{index}")))
         return tuple(parts)
 
-    def _poll_all(self, now: float | None = None) -> None:
+    def _poll_all(self, now: float | None = None, *, force: bool = False) -> None:
         now = time.time() if now is None else now
         started = time.monotonic()
-        events = self.hub.poll_all(now)
+        events = self.hub.poll_all(now, force=force)
         if not self._first_poll_done:
             self._first_poll_done = True
             if self.hub.release_missing_pin():
@@ -517,13 +517,13 @@ class TrayApp:
                 self.hub.expire(now)
                 if self._force_poll:
                     self._force_poll = False
-                    self._poll_all(now)
+                    self._poll_all(now, force=True)
                 elif now >= self.hub.next_poll_at:
                     self._poll_all(now)
                 elif now >= self._next_topology_at:
                     current_topology = self._read_topology()
                     if current_topology != self._topology:
-                        self.logger.info("HID topology changed; refreshing")
+                        self.logger.info("device topology changed; refreshing")
                         self._poll_all(now)
                     else:
                         self._next_topology_at = now + TOPOLOGY_INTERVAL_SECONDS
@@ -561,6 +561,15 @@ class TrayApp:
             self.wake_event.set()
             if self.worker_thread is not None:
                 self.worker_thread.join(timeout=6)
+            for provider in self.providers:
+                close = getattr(provider, "close", None)
+                if close is not None:
+                    try:
+                        close()
+                    except Exception:
+                        self.logger.exception(
+                            "closing provider %s failed", getattr(provider, "id", "?")
+                        )
             self.logger.info("tray stopped")
 
 
@@ -655,7 +664,7 @@ def run_selftest() -> int:
         add(f"icon render/cache FAILED: {exc!r}")
 
     try:
-        hub = DeviceHub([_DemoProvider()], Config(poll_minutes=30))
+        hub = DeviceHub([_DemoProvider()], Config(poll_seconds=45))
         now = 1_800_000_000.0
         events = hub.poll_all(now)
         assert hub.current_device() is not None
@@ -668,7 +677,7 @@ def run_selftest() -> int:
             set_pinned=lambda device_id: None,
             refresh_device=lambda device_id: None,
             rescan=lambda: None,
-            set_poll_minutes=lambda minutes: None,
+            set_poll_seconds=lambda seconds: None,
             toggle_autostart=lambda: None,
             quit=lambda: None,
         )
@@ -717,7 +726,7 @@ def run_selftest() -> int:
         try:
             cfg_path = root / "config.json"
             cfg = Config(
-                poll_minutes=60,
+                poll_seconds=60,
                 rotation_seconds=60,
                 rotation_enabled=True,
                 rotation_paused=True,
@@ -726,12 +735,12 @@ def run_selftest() -> int:
             save_config(cfg_path, cfg)
             assert load_config(cfg_path) == cfg
             assert load_config(root / "missing.json") == Config()
-            (root / "bad.json").write_text(json.dumps({"poll_minutes": 7}), encoding="utf-8")
+            (root / "bad.json").write_text(json.dumps({"poll_seconds": 7}), encoding="utf-8")
             assert load_config(root / "bad.json") == Config()
             (root / "legacy.json").write_text(
-                json.dumps({"poll_minutes": 15, "sidebar_enabled": False}), encoding="utf-8"
+                json.dumps({"poll_seconds": 30, "sidebar_enabled": False}), encoding="utf-8"
             )
-            assert load_config(root / "legacy.json") == Config(poll_minutes=15)
+            assert load_config(root / "legacy.json") == Config(poll_seconds=30)
             # JSON round-trip of persisted alert state.
             (root / "state.json").write_text(
                 json.dumps(
@@ -757,6 +766,9 @@ def run_selftest() -> int:
         now = time.time()
         for provider in providers:
             try:
+                request_refresh = getattr(provider, "request_refresh", None)
+                if request_refresh is not None:
+                    request_refresh()
                 readings = provider.poll(now)
             except Exception as exc:
                 add(f"provider {provider.info.id}: hardware check failed to run: {exc!r}")
