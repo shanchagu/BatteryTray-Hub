@@ -1,4 +1,4 @@
-# 键盘电量托盘（KeyboardBatteryTray）v1.0.0
+# 键盘电量托盘（KeyboardBatteryTray）v1.0.0（已并入 BatteryTray Hub）
 
 > [!IMPORTANT]
 > **本工具已并入 [BatteryTray Hub v1.3.0](../tray-hub/README.md)。** 新用户请直接使用 Hub：一个托盘同时管理鼠标、键盘，并支持以后接入耳机和手柄。Hub 的键盘电量读取已内置本工具的 BY 协议与适配逻辑（`devices/tray-hub/providers/keyboard.py`）；本目录仅保留为旧版独立工具、回滚入口和协议参考。旧版独立安装包仍可在 [v1.4.0 Release](https://github.com/shanchagu/OVO/releases/tag/v1.4.0) 找到，新安装不再推荐单独使用它。
