@@ -550,6 +550,17 @@ class ProfileReadTests(HidTestCase):
         self.assertEqual(refreshed.battery_percent, 74)
         self.assertIs(refreshed.status_reason, BatteryStatusReason.Ok)
 
+    def test_poll_interval_setter_reschedules_hid_reads(self):
+        self.provider.poll(1000.0)
+        self.provider.poll(1002.0)
+        self.assertEqual(len(self.backend.feature_sent), 2)
+        self.provider.set_fallback_interval(1800, now=1010.0)
+        self.assertEqual(self.provider.next_due(1010.0), 2810.0)
+        self.provider.poll(2809.0)
+        self.assertEqual(len(self.backend.feature_sent), 2)
+        self.provider.poll(2810.0)
+        self.assertEqual(len(self.backend.feature_sent), 4)
+
     def test_invalid_profile_file_isolated_and_device_falls_back(self):
         self.profiles_dir.joinpath("profile.json").unlink()
         (self.profiles_dir / "broken.json").write_text("{bad", encoding="utf-8")

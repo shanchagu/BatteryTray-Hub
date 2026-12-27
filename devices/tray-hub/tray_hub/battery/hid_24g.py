@@ -629,6 +629,16 @@ class Hid24GBatteryProvider:
         self.reader = _ProfileHidReader()
         self._states: dict[str, _HidState] = {}
 
+    def set_fallback_interval(
+        self, seconds: float, now: float | None = None
+    ) -> None:
+        self.fallback_interval = float(seconds)
+        if now is None:
+            return
+        for state in self._states.values():
+            if state.connected and state.profile is not None:
+                state.next_read_at = now + self.fallback_interval
+
     @staticmethod
     def _group_key(vendor_id: int, product_id: int, group_id: str) -> str:
         return f"hid24g:{vendor_id:04X}:{product_id:04X}:{group_id}"

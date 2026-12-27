@@ -279,6 +279,15 @@ class DedupTests(unittest.TestCase):
         self.assertEqual([provider.id for provider in sources], ["unified"])
         self.assertEqual([source.id for source in sources[0].aggregator.sources], ["bluetooth-hfp", "hid-24g"])
 
+    def test_poll_seconds_reaches_builtin_sources_and_updates(self):
+        provider = default_providers(poll_seconds=1800)[0]
+        battery_sources = provider.aggregator.sources
+        for source in battery_sources:
+            self.assertEqual(source.fallback_interval, 1800)
+        provider.set_poll_interval(3600, now=1000.0)
+        for source in battery_sources:
+            self.assertEqual(source.fallback_interval, 3600)
+
 
 class LogicalKeyTests(unittest.TestCase):
     LOGICAL = "hid24g:1234:0001:other"

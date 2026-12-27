@@ -208,6 +208,26 @@ class MenuTests(unittest.TestCase):
         self.hub.poll_all(1020.0)
         self.assertNotEqual(before, menu_signature(self.hub, False))
 
+    def test_poll_interval_menu_offers_long_choices(self):
+        menu = build_menu(self.hub, noop_actions(), autostart_enabled=False)
+        items = {str(item.text): item for item in menu.items}
+        labels = [
+            str(item.text)
+            for item in items["电量刷新间隔"].submenu.items
+        ]
+        self.assertEqual(
+            labels,
+            [
+                "30 秒",
+                "45 秒",
+                "60 秒",
+                "5 分钟",
+                "15 分钟",
+                "30 分钟",
+                "1 小时",
+            ],
+        )
+
     def test_callbacks_are_wired(self):
         calls = []
 

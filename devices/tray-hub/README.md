@@ -1,6 +1,6 @@
 # BatteryTray Hub
 
-一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.6** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
+一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.7** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库的 Hub 核心**不内置任何厂商 2.4G 电量解析分支，也不附带厂商 Profile**；仅提供通用 HID 发现 / 读写通道与外部 Profile 扩展点。未匹配规则的设备默认显示**「已连接（无电量协议）」**，这是预期降级，不是 Bug。
 
@@ -23,7 +23,7 @@
 - **键盘兜底扫描**：角色识别同时检查 `UsagePage 0x01 / Usage 0x06` 键盘集合、PnP 友好名 / 产品串中的角色关键字，以及同一接收器的 Consumer Control 关联节点；即使某个 HID 句柄被占用、PnP 映射缺失，也会走路径回退而不是静默漏扫。
 - **统计口径**：主菜单标题的「已识别」直接取最终过滤 / 合并后的渲染列表长度；「已接入」取其中 `status∈{online,sleeping}` 的数量，不再引用可能包含隐藏设备或未合并子项的缓存计数。
 - **降级不丢设备**：未匹配规则 → `ConnectionState=Connected, BatteryPercent=null, StatusReason=NoProfile`；规则匹配但读取失败 / 数据越界 → `Connected, null, Unsupported`。UI 统一显示「已连接（无电量协议）」。
-- **热插拔与句柄**：设备接入 / 重新插入后延迟 2 秒首读，已匹配设备 45 秒兜底轮询；LogicalKey 或物理会话迁移后立即重新触发一次 `TryReadBattery()`，不复用旧的“无电量协议”缓存；拔掉后清空当前值并置离线；每次 HID 查询在 `finally` 中关闭全部句柄。
+- **热插拔与句柄**：设备接入 / 重新插入后延迟 2 秒首读，已匹配设备按“电量刷新间隔”轮询（默认 45 秒，可设到 1 小时）；LogicalKey 或物理会话迁移后立即重新触发一次 `TryReadBattery()`，不复用旧的“无电量协议”缓存；拔掉后清空当前值并置离线；每次 HID 查询在 `finally` 中关闭全部句柄。
 - **可区分日志**：每次 2.4G 读取输出 `[24G-Battery] LogicalKey=<key> MatchedProfile=<id|-> ChildCount=<n> ReadResult=<Matched|NoProfile|AccessDenied|ParseError>`，用于区分未匹配规则、权限不足、协议解析失败和读取成功。
 - **发现丢弃日志**：真正无法归组的条目输出 `[Discover-Drop] Reason=<原因> ContainerId=<id> VidPid=<VID:PID> UsagePage=<page> Usage=<usage> Role=<role>`；PnP 映射暂时缺失但能从路径/ContainerId 恢复的条目不会被丢弃。
 - **外部桥接 Provider**：可从程序旁 `bridges/` 目录加载用户自己的本地工具 / 服务适配器，与 HFP、HID 规则引擎和 BLE 并列注册；核心不导入厂商库。
@@ -104,9 +104,9 @@
 - **迁移即重试**：LogicalKey 从序列号键退化为 VID/PID/角色键、角色/Profile 变更或物理会话迁移后，若已有历史记录或外部 Profile 仍有效，立即重新触发一次 `TryReadBattery()`；旧的 `NoProfile` 缓存不能直接沿用。
 - **历史清理**：离线记录默认保留 24 小时 TTL 后自动清理；右键离线设备 →「移除离线记录」可手动删除。基础设备 ID 由 LogicalKey 推导，固定显示与提醒状态不随 USB 换口变化；只有并发在线副本才附加 Session 后缀。
 - **启动从零构建**：设备列表只来自本次 HID 发现，不读取任何持久化设备行。首轮发现后会清理 `state.json` 中已不在当前列表的旧设备键，因此旧版本拆卡遗留的历史键不会继续出现在提醒缓存里。
-- 接入或重新插入后延迟 2 秒首读；已匹配的 HID / HFP / BLE 设备每 30–60 秒兜底，默认 45 秒；应用每 2 秒检查一次拓扑签名，插拔 / 连接变化立即刷新。
+- 接入或重新插入后延迟 2 秒首读；已匹配的 HID / HFP / BLE 设备按右键「电量刷新间隔」查询，默认 45 秒；应用每 2 秒检查一次拓扑签名，插拔 / 连接变化立即刷新（不额外询问电量）。
 - 未匹配 Profile 的设备不做无意义的轮询；手动刷新会重新加载 `profiles/`，因此补上规则后无需重启 Hub。
-- 右键「电量刷新间隔」可选 30 / 45 / 60 秒。旧配置字段 `poll_minutes` 不再按分钟解释，升级后使用 45 秒默认值。
+- 右键「电量刷新间隔」可选 30 秒 / 45 秒 / 60 秒 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时。该间隔就是向 HID / HFP / BLE 设备询问电量的周期，低电量或离线状态不会把它缩短回 30 秒；旧配置字段 `poll_minutes` 不再按分钟解释，升级后使用 45 秒默认值。
 
 ## 统一数据模型
 
@@ -127,7 +127,7 @@ UnifiedDeviceBattery(
 
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.15.0/BatteryTrayHub-v2.0.6-win64.zip) 下载 `BatteryTrayHub-v2.0.6-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.16.0/BatteryTrayHub-v2.0.7-win64.zip) 下载 `BatteryTrayHub-v2.0.7-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
 
 运行时数据默认写在程序旁的 `data/`（不可写时退到 `%LOCALAPPDATA%\BatteryTrayHubData`）。**从 v1.x 升级到 v2.0.0：** 之前内置的双飞燕 / Compx / 飞智等 2.4G 适配已从核心移除；需要继续读取这些设备时，请按上面的契约把自己的规则放进 `profiles/`，或使用外部桥接。未提供规则时设备仍然显示，但电量为未知。
 
@@ -188,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - 通用 HID 引擎只解析明文 Input / Feature Report 的字节与掩码，不处理加密包、动态挑战响应、需要专有驱动或厂商 SDK 的数据。
 - Profile 变更需要手动刷新触发重新加载；不会后台监视规则文件。解析失败会隔离并写日志。
 - 排查 2.4G 电量时可按 `[24G-Battery]` 过滤日志：`NoProfile` 表示没有匹配规则，`AccessDenied` 表示 HID 句柄被拒绝访问，`ParseError` 表示规则已匹配但报告未通过签名/范围/超时校验，`Matched` 表示已读到合法百分比。
-- 无 Profile 的候选 HID 设备不做电量轮询，但每 2 秒拓扑检查仍会发现插拔；有 Profile 的设备按 30–60 秒兜底。
+- 无 Profile 的候选 HID 设备不做电量轮询，但每 2 秒拓扑检查仍会发现插拔；有 Profile 的设备按用户设置的「电量刷新间隔」轮询。
 - HFP 缓存没有写入时间，连接中属性长期保持同一值时无法区分真实稳定电量与停止更新的缓存；HFP 节点消失、属性缺失和断开能够立即识别。
 - BLE 默认关闭，主动读取不是常驻通知；只处理广播里明确带 Battery Service UUID 的设备。
 - 旧的独立 `MouseBatteryTray` / `KeyboardBatteryTray` 源码已从当前仓库移除；历史安装包仍保留在旧 Releases，仅作回滚。

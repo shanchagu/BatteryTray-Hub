@@ -252,7 +252,22 @@ class TrayApp:
         self.state_path = data_dir / "state.json"
         self.config: Config = load_config(self.config_path)
         persisted = load_persisted(self.state_path)
-        self.providers = list(providers) if providers is not None else default_providers()
+        self.providers = (
+            list(providers)
+            if providers is not None
+            else default_providers(poll_seconds=self.config.poll_seconds)
+        )
+        for provider in self.providers:
+            setter = getattr(provider, "set_poll_interval", None)
+            if setter is None:
+                continue
+            try:
+                setter(self.config.poll_seconds, time.time())
+            except Exception:
+                self.logger.exception(
+                    "applying poll interval to provider %s failed",
+                    getattr(provider, "id", "?"),
+                )
         self.hub = DeviceHub(
             self.providers,
             self.config,

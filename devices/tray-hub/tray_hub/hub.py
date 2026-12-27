@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Iterable, Sequence
 
 from .models import (
@@ -358,12 +359,26 @@ class DeviceHub:
             self.scheduler.set_interval(seconds, now)
             self.config.rotation_seconds = int(seconds)
 
-    def set_poll_seconds(self, seconds: int) -> None:
+    def set_poll_seconds(
+        self, seconds: int, now: float | None = None
+    ) -> None:
         if seconds not in POLL_CHOICES:
             raise ValueError(f"poll interval must be one of {POLL_CHOICES}")
         with self._lock:
             self.config.poll_seconds = int(seconds)
             self._next_poll_at = 0.0
+            timestamp = time.time() if now is None else float(now)
+            for provider in self.providers:
+                setter = getattr(provider, "set_poll_interval", None)
+                if setter is None:
+                    continue
+                try:
+                    setter(int(seconds), timestamp)
+                except Exception:
+                    self.logger.exception(
+                        "changing poll interval for provider %s failed",
+                        getattr(provider, "id", "?"),
+                    )
 
     def set_pinned(self, device_id: str | None, now: float) -> bool:
         with self._lock:

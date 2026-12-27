@@ -34,11 +34,17 @@ def default_battery_sources(
     logger: logging.Logger | None = None,
     enable_ble: bool | None = None,
     bridge_dir: Path | None = None,
+    poll_seconds: float | None = None,
 ) -> list[BatterySource]:
     """HFP + generic HID profiles; external bridges and BLE are optional."""
+    interval = (
+        {"fallback_interval": float(poll_seconds)}
+        if poll_seconds is not None
+        else {}
+    )
     sources: list[BatterySource] = [
-        BluetoothHfpBatteryProvider(logger=logger),
-        Hid24GBatteryProvider(logger=logger),
+        BluetoothHfpBatteryProvider(logger=logger, **interval),
+        Hid24GBatteryProvider(logger=logger, **interval),
     ]
     sources.extend(
         load_external_bridges(
@@ -54,7 +60,7 @@ def default_battery_sources(
                 "BLE channel skipped (install requirements-ble.txt)"
             )
         else:
-            sources.append(BleBatteryProvider(logger=logger))
+            sources.append(BleBatteryProvider(logger=logger, **interval))
     return sources
 
 
@@ -80,13 +86,21 @@ class UnifiedBatteryProvider:
         *,
         logger: logging.Logger | None = None,
         sources: list[BatterySource] | None = None,
+        poll_seconds: float | None = None,
     ) -> None:
         self.logger = logger or logging.getLogger("BatteryTrayHub.battery")
         if aggregator is not None:
             self.aggregator = aggregator
         else:
             self.aggregator = BatteryAggregator(
-                list(sources) if sources is not None else default_battery_sources(logger=logger),
+                (
+                    list(sources)
+                    if sources is not None
+                    else default_battery_sources(
+                        logger=logger,
+                        poll_seconds=poll_seconds,
+                    )
+                ),
                 logger=self.logger,
             )
 
@@ -137,6 +151,20 @@ class UnifiedBatteryProvider:
 
     def request_refresh(self) -> None:
         self.aggregator.request_refresh()
+
+    def set_poll_interval(self, seconds: float, now: float | None = None) -> None:
+        """Propagate a new device-query interval to built-in battery sources."""
+        for source in self.aggregator.sources:
+            setter = getattr(source, "set_fallback_interval", None)
+            if setter is None:
+                continue
+            try:
+                setter(float(seconds), now)
+            except Exception:
+                self.logger.exception(
+                    "updating poll interval for source %s failed",
+                    getattr(source, "id", "?"),
+                )
 
     def close(self) -> None:
         self.aggregator.close()

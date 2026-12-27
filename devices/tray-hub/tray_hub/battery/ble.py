@@ -175,6 +175,16 @@ class BleBatteryProvider:
         self.fallback_interval = float(fallback_interval)
         self._states: dict[str, _BleState] = {}
 
+    def set_fallback_interval(
+        self, seconds: float, now: float | None = None
+    ) -> None:
+        self.fallback_interval = float(seconds)
+        if now is None:
+            return
+        for state in self._states.values():
+            if state.is_connected:
+                state.next_read_at = now + self.fallback_interval
+
     @staticmethod
     def _sample(state: _BleState) -> UnifiedDeviceBattery:
         return UnifiedDeviceBattery(

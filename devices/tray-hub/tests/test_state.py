@@ -203,6 +203,21 @@ class ConfigAndPollTests(unittest.TestCase):
         bad.write_text("{not json", encoding="utf-8")
         self.assertEqual(load_config(bad), Config())
 
+    def test_config_accepts_long_poll_choices(self):
+        path = self.root / "long-poll.json"
+        for seconds in (300, 900, 1800, 3600):
+            with self.subTest(seconds=seconds):
+                path.write_text(
+                    json.dumps({"poll_seconds": seconds}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    load_config(path).poll_seconds,
+                    seconds,
+                )
+        path.write_text(json.dumps({"poll_seconds": 120}), encoding="utf-8")
+        self.assertEqual(load_config(path), Config())
+
     def test_all_new_rotation_intervals_roundtrip(self):
         path = self.root / "config.json"
         for seconds in (15, 30, 60, 300):
@@ -231,28 +246,37 @@ class ConfigAndPollTests(unittest.TestCase):
         path.write_text("{bad", encoding="utf-8")
         self.assertEqual(load_persisted(path), PersistedState())
 
-    def test_adaptive_poll_interval(self):
+    def test_configured_poll_interval_is_authoritative(self):
         config = Config(poll_seconds=45)
         self.assertEqual(next_poll_seconds([make_device("a", 70)], config), 45)
-        self.assertEqual(next_poll_seconds([make_device("a", 15)], config), 30)
-        self.assertEqual(next_poll_seconds([make_device("a", 16)], config), 45)
-        self.assertEqual(next_poll_seconds([make_device("a", 9)], config), 30)
-        self.assertEqual(next_poll_seconds([], config), 30)
+        self.assertEqual(next_poll_seconds([make_device("a", 15)], config), 45)
+        self.assertEqual(next_poll_seconds([make_device("a", 9)], config), 45)
+        self.assertEqual(next_poll_seconds([], config), 45)
         self.assertEqual(
             next_poll_seconds([make_device("a", 70, status=DeviceStatus.SLEEPING)], config),
-            30,
+            45,
         )
         self.assertEqual(
             next_poll_seconds([make_device("a", 70, status=DeviceStatus.OFFLINE)], config),
-            30,
+            45,
         )
         self.assertEqual(
             next_poll_seconds([make_device("a", 9, charging=True)], Config(poll_seconds=60)),
             60,
         )
         self.assertEqual(
-            next_poll_seconds([make_device("a", 9, charging=None)], Config(poll_seconds=60)),
-            30,
+            next_poll_seconds(
+                [make_device("a", 9, charging=None)],
+                Config(poll_seconds=1800),
+            ),
+            1800,
+        )
+        self.assertEqual(
+            next_poll_seconds(
+                [make_device("a", 9, status=DeviceStatus.OFFLINE)],
+                Config(poll_seconds=3600),
+            ),
+            3600,
         )
 
 

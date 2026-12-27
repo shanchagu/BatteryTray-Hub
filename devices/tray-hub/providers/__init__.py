@@ -13,9 +13,11 @@ from .base import Provider, ProviderInfo
 from .headset import HeadsetProvider
 
 
-def default_providers() -> list[Provider]:
+def default_providers(
+    *, poll_seconds: float | None = None
+) -> list[Provider]:
     """The providers shipped with this build, in display order."""
-    return [UnifiedBatteryProvider()]
+    return [UnifiedBatteryProvider(poll_seconds=poll_seconds)]
 
 
 __all__ = [

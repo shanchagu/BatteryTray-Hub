@@ -45,6 +45,14 @@ def charging_text(charging: bool | None) -> str:
     return "充电状态未知"
 
 
+def poll_interval_label(seconds: int) -> str:
+    if seconds <= 60:
+        return f"{seconds} 秒"
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} 小时"
+    return f"{seconds // 60} 分钟"
+
+
 def status_text(device: Device) -> str:
     if device.status is DeviceStatus.ONLINE:
         return "在线"
@@ -354,7 +362,7 @@ def build_menu(
             pystray.Menu(
                 *[
                     pystray.MenuItem(
-                        f"{seconds} 秒",
+                        poll_interval_label(seconds),
                         _action(actions.set_poll_seconds, seconds),
                         checked=_checked(config.poll_seconds == seconds),
                         radio=True,

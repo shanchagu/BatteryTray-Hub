@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .models import Device, DeviceStatus, is_urgent
+from .models import Device, DeviceStatus
 from .scheduler import (
     DEFAULT_ROTATION_ENABLED,
     DEFAULT_ROTATION_SECONDS,
@@ -17,9 +17,7 @@ from .scheduler import (
 )
 
 DEFAULT_POLL_SECONDS = 45
-POLL_CHOICES = (30, 45, 60)
-# Low-battery and sleeping/offline entries use the fastest allowed fallback.
-FAST_POLL_SECONDS = 30
+POLL_CHOICES = (30, 45, 60, 300, 900, 1800, 3600)
 ALERT_LEVELS = (15, 10)
 REARM_LEVEL = 17
 
@@ -208,13 +206,13 @@ def evaluate_alerts(
 
 
 def next_poll_seconds(devices: list[Device], config: Config) -> float:
-    """Fallback every 30-60 s; urgent / sleeping / offline use 30 s."""
-    if (
-        not devices
-        or any(is_urgent(device) for device in devices)
-        or any(device.status is not DeviceStatus.ONLINE for device in devices)
-    ):
-        return float(min(config.poll_seconds, FAST_POLL_SECONDS))
+    """Return the configured device-query interval.
+
+    Battery changes are slow, especially for 2.4G peripherals; the user's
+    selected interval is authoritative even for low-battery or offline rows.
+    Plug/unplug detection and the first-read delay live in the topology checks
+    and provider ``next_due`` hooks, not in this fallback.
+    """
     return float(config.poll_seconds)
 
 

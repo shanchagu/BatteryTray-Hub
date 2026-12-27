@@ -42,6 +42,7 @@ class FakeProvider:
         self.observations = list(observations or [])
         self.fail = fail
         self.calls = []
+        self.poll_intervals = []
 
     def poll(self, now):
         self.calls.append(now)
@@ -51,6 +52,9 @@ class FakeProvider:
 
     def topology_signature(self):
         return tuple((obs.id, obs.present) for obs in self.observations)
+
+    def set_poll_interval(self, seconds, now=None):
+        self.poll_intervals.append((seconds, now))
 
 
 class HubPollingTests(unittest.TestCase):
@@ -63,17 +67,17 @@ class HubPollingTests(unittest.TestCase):
         self.assertEqual(hub.online_count(), 2)
         self.assertEqual(hub.current_device().id, "fake:keyboard")
         self.assertEqual(hub.scheduler.active_ids, ("fake:keyboard", "fake:mouse"))
-        self.assertEqual(hub.next_poll_at, 1000.0 + 30)
+        self.assertEqual(hub.next_poll_at, 1000.0 + 45)
         # Lowest-battery focus is steady: the next wake is the poll timer.
-        self.assertEqual(hub.next_due(1000.0), 1030.0)
+        self.assertEqual(hub.next_due(1000.0), 1045.0)
         self.assertEqual([event.threshold for event in events], [15])
         self.assertEqual(hub.alert_snapshot()["fake:keyboard"], NotifyState(True, False))
         self.assertEqual(hub.get_device("fake:mouse").status, DeviceStatus.ONLINE)
         # Turning on rotation explicitly restores the urgent long-dwell timer.
         hub.set_rotation_enabled(True, 1000.0)
-        # The 30-second fast fallback for an urgent device is earlier than the
-        # 60-second rotation dwell, so the worker must wake for the poll first.
-        self.assertEqual(hub.next_due(1000.0), 1030.0)
+        # The scheduler's urgent dwell is independent of the battery-query
+        # interval; here the 45-second poll timer is still the earlier wake.
+        self.assertEqual(hub.next_due(1000.0), 1045.0)
 
     def test_second_poll_updates_values_and_rearms_after_recovery(self):
         provider = FakeProvider([mouse(85), keyboard(12)])
@@ -104,7 +108,7 @@ class HubPollingTests(unittest.TestCase):
         self.assertEqual(sleeping.percent, 12)
         self.assertEqual(sleeping.updated_at, 1000.0)
         self.assertEqual(hub.active_count(), 2)
-        self.assertEqual(hub.next_poll_at, 1010.0 + 30)
+        self.assertEqual(hub.next_poll_at, 1010.0 + 45)
         # At forty seconds past 1000 the sleep is still inside the threshold.
         self.assertFalse(hub.expire(1599.0))
         self.assertEqual(hub.get_device("fake:keyboard").status, DeviceStatus.SLEEPING)
@@ -210,10 +214,10 @@ class HubPollingTests(unittest.TestCase):
         self.assertEqual(hub.current_device().id, "second:headset")
         self.assertEqual(hub.next_poll_at, 1000.0 + 45)
 
-    def test_initial_empty_hub_polls_again_quickly(self):
+    def test_initial_empty_hub_uses_configured_interval(self):
         hub = DeviceHub([FakeProvider([])])
         hub.poll_all(1000.0)
-        self.assertEqual(hub.next_poll_at, 1000.0 + 30)
+        self.assertEqual(hub.next_poll_at, 1000.0 + 45)
         self.assertIsNone(hub.current_device())
 
 
@@ -252,9 +256,13 @@ class HubControlTests(unittest.TestCase):
         self.assertEqual(self.hub.current_device().id, "fake:keyboard")
 
     def test_poll_interval_change_wakes_immediately(self):
-        self.hub.set_poll_seconds(60)
-        self.assertEqual(self.hub.config.poll_seconds, 60)
+        self.hub.set_poll_seconds(1800, now=1001.0)
+        self.assertEqual(self.hub.config.poll_seconds, 1800)
         self.assertEqual(self.hub.next_poll_at, 0.0)
+        self.assertEqual(
+            self.provider.poll_intervals,
+            [(1800, 1001.0)],
+        )
         with self.assertRaises(ValueError):
             self.hub.set_poll_seconds(7)
 
