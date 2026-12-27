@@ -200,7 +200,8 @@ class ConfigAndPollTests(unittest.TestCase):
     def test_adaptive_poll_interval(self):
         config = Config(poll_minutes=30)
         self.assertEqual(next_poll_seconds([make_device("a", 70)], config), 1800)
-        self.assertEqual(next_poll_seconds([make_device("a", 20)], config), 300)
+        self.assertEqual(next_poll_seconds([make_device("a", 15)], config), 300)
+        self.assertEqual(next_poll_seconds([make_device("a", 16)], config), 1800)
         self.assertEqual(next_poll_seconds([make_device("a", 9)], config), 300)
         self.assertEqual(next_poll_seconds([], config), 120)
         self.assertEqual(

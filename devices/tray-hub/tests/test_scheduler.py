@@ -270,7 +270,7 @@ class RotationTests(unittest.TestCase):
 
     def test_multiple_urgent_devices_are_ordered_lowest_first(self):
         scheduler = rotation_scheduler()
-        low_keyboard = device("keyboard", DeviceKind.KEYBOARD, 18)
+        low_keyboard = device("keyboard", DeviceKind.KEYBOARD, 14)
         lower_headset = device("headset", DeviceKind.HEADSET, 9)
         scheduler.update([MOUSE, low_keyboard, lower_headset], now=0.0)
         self.assertEqual(scheduler.active_ids, ("headset", "keyboard", "mouse"))

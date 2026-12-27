@@ -1,20 +1,22 @@
-"""Native-pixel tray icons, drawn directly at the Windows small-icon size.
+"""Native-pixel minimal tray icons: bold percentage digits + a bottom state bar.
 
 There is deliberately no supersampling/downsampling step for tray icons: the
 pixel grid comes from ``GetSystemMetrics(SM_CXSMICON)`` (24 px at 150 % DPI on
-this machine) and every shape/text position is integer aligned.  Only the
-static 256 px executable icon and the README preview use other sizes.
+this machine) and every shape/text position is integer aligned.
 
 Visual language
 ---------------
-* Device identity is the **filled background colour** of the inner disc:
-  blue mouse, purple keyboard, teal headset, orange gamepad.
-* Battery state is the **outer progress ring**: a dark track plus a
-  device-coloured arc normally, amber/red for low/critical, bright blue while
-  charging and grey while a reading is stale.
-* The centre holds only the percentage digits, zero-padded to two digits
-  (``09``) so every device gets the same large bold glyph size.  ``100`` keeps
-  all three digits and shrinks just enough to fit.
+* No top badges, no background disc, no outer ring.  The icon is just big bold
+  digits over a thin bottom progress bar, like a classic Windows tray meter.
+* Device identity is the **normal bar colour**: blue mouse, purple keyboard,
+  teal headset, orange gamepad.
+* Low battery colours **the digits and the bar together**: amber <=15 %, red
+  <=10 %.  Charging keeps the digits, but turns the bar bright blue.
+* A stale (sleeping) cached reading uses grey digits and a grey bar.  With no
+  reading the digits are grey ``--`` and only the track is drawn.
+* Text is not padded with leading zeros: ``9`` stays one larger glyph and
+  ``85`` two; ``100`` keeps three digits and shrinks just enough to fit.
+* There are always two native pixels between the digit ink and the bar.
 """
 
 from __future__ import annotations
@@ -27,34 +29,41 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .models import DeviceKind
+from .models import (
+    CRITICAL_BATTERY_LEVEL,
+    LOW_BATTERY_LEVEL,
+    DeviceKind,
+)
 
 DEFAULT_ICON_SIZE = 24
 SM_CXSMICON = 49
 SM_CYSMICON = 50
 
+BAR_HEIGHT_RATIO = 0.10
+BAR_SIDE_MARGIN_RATIO = 0.04
+TEXT_BAR_GAP = 2
+TEXT_HEIGHT_RATIO = 0.70
+TEXT_SIDE_MARGIN = 1
+MAX_FONT_SCALE = 1.25
+
 COLOR_TEXT = "#FFFFFF"
-COLOR_TEXT_UNKNOWN = "#E5E7EB"
+COLOR_TEXT_UNKNOWN = "#9CA3AF"
 
-# device -> (inner disc fill, normal progress-ring colour)
-DEVICE_COLORS: dict[DeviceKind, tuple[str, str]] = {
-    DeviceKind.MOUSE: ("#1D4ED8", "#60A5FA"),
-    DeviceKind.KEYBOARD: ("#6D28D9", "#C084FC"),
-    DeviceKind.HEADSET: ("#0F766E", "#2DD4BF"),
-    DeviceKind.GAMEPAD: ("#C2410C", "#FB923C"),
-    DeviceKind.OTHER: ("#334155", "#94A3B8"),
+# device -> normal progress-bar fill
+DEVICE_BAR_COLORS: dict[DeviceKind, str] = {
+    DeviceKind.MOUSE: "#3B82F6",
+    DeviceKind.KEYBOARD: "#A855F7",
+    DeviceKind.HEADSET: "#14B8A6",
+    DeviceKind.GAMEPAD: "#F97316",
+    DeviceKind.OTHER: "#94A3B8",
 }
-OTHER_TILE = "#334155"
-RING_TRACK = (15, 23, 42, 215)
+OTHER_BAR = "#94A3B8"
+BAR_TRACK = (255, 255, 255, 55)
 
-RING_LOW = "#F59E0B"
-RING_LOW_PROGRESS = "#FDE68A"
-RING_CRITICAL = "#EF4444"
-RING_CRITICAL_PROGRESS = "#FCA5A5"
-RING_CHARGING = "#38BDF8"
-RING_CHARGING_PROGRESS = "#BAE6FD"
-RING_STALE = "#6B7280"
-RING_STALE_PROGRESS = "#D1D5DB"
+WARN_LOW = "#FBBF24"
+WARN_CRITICAL = "#F87171"
+BAR_CHARGING = "#38BDF8"
+BAR_STALE = "#6B7280"
 
 
 def get_system_icon_size() -> int:
@@ -119,13 +128,7 @@ def _cjk_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | Imag
 
 
 def _tray_digit_font(pixel_size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Tiny-size font: Bahnschrift Bold Condensed (DIN-like), then Segoe UI Bold.
-
-    Bahnschrift is shipped with Windows 10 1709+ / Windows 11 and exposes
-    variable weight/width axes.  Its condensed bold cut keeps two digits wide
-    enough yet lets them fill the vertical space at 16-32 px.  A system without
-    it falls back to Segoe UI Bold, then Arial Bold, then Pillow's default.
-    """
+    """Tiny-size font: Bahnschrift Bold Condensed (DIN-like), then Segoe UI Bold."""
     bahnschrift = Path(r"C:\Windows\Fonts\bahnschrift.ttf")
     try:
         font = ImageFont.truetype(str(bahnschrift), pixel_size)
@@ -174,6 +177,13 @@ def _fit_tray_text(
         size -= 1
 
 
+def tray_digit_text(percent: int | None) -> str:
+    """Percentage-only centre label: no leading zero, 100 stays 100."""
+    if percent is None:
+        return "--"
+    return str(max(0, min(100, int(percent))))
+
+
 def make_icon(
     percent: int | None,
     charging: bool | None = None,
@@ -183,83 +193,85 @@ def make_icon(
     stale: bool = False,
     size: int | None = None,
 ) -> Image.Image:
-    """Draw one tray icon directly on the real small-icon pixel grid."""
+    """Draw one minimal native-size tray icon: big digits + bottom state bar."""
     pixels = int(size) if size is not None else get_system_icon_size()
     pixels = max(16, min(128, pixels))
     img = Image.new("RGBA", (pixels, pixels), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    ring_width = max(1, int(round(pixels * 0.085)))
-    outer_box = (0, 0, pixels - 1, pixels - 1)
-    disc_box = (ring_width, ring_width, pixels - 1 - ring_width, pixels - 1 - ring_width)
-    tile_color = DEVICE_COLORS.get(kind, (OTHER_TILE, "#94A3B8"))[0]
-    device_ring = DEVICE_COLORS.get(kind, (OTHER_TILE, "#94A3B8"))[1]
+    bar_h = max(2, int(round(pixels * BAR_HEIGHT_RATIO)))
+    bar_margin = max(1, int(round(pixels * BAR_SIDE_MARGIN_RATIO)))
+    bar_x0 = bar_margin
+    bar_x1 = pixels - 1 - bar_margin
+    bar_y0 = pixels - bar_h
+    bar_y1 = pixels - 1
+    bar_radius = max(1, bar_h // 2)
 
-    pct: int | None
-    if percent is None:
-        pct = None
-        text = "--"
+    draw.rounded_rectangle(
+        (bar_x0, bar_y0, bar_x1, bar_y1),
+        radius=bar_radius,
+        fill=BAR_TRACK,
+    )
+
+    pct: int | None = max(0, min(100, int(percent))) if percent is not None else None
+    text = tray_digit_text(pct)
+    if pct is None:
         text_color = COLOR_TEXT_UNKNOWN
+        bar_color: str | None = None
     else:
-        pct = max(0, min(100, int(percent)))
-        # Two digits keep the same bold size for every single/double-digit
-        # battery level; 100 % is the only three-digit exception.
-        text = f"{pct:02d}" if pct < 100 else "100"
-        text_color = COLOR_TEXT
-
-    # Outer ring: device-coloured progress arc by default; warning states fill
-    # the whole ring so even 9 % is visibly red at tray size.
-    full_ring: str | None = None
-    progress_color = device_ring
-    if stale:
-        full_ring = RING_STALE
-        progress_color = RING_STALE_PROGRESS
-    elif pct is not None and charging is True:
-        full_ring = RING_CHARGING
-        progress_color = RING_CHARGING_PROGRESS
-    elif pct is not None and pct <= 10:
-        full_ring = RING_CRITICAL
-        progress_color = RING_CRITICAL_PROGRESS
-    elif pct is not None and (urgent or pct <= 20):
-        full_ring = RING_LOW
-        progress_color = RING_LOW_PROGRESS
-
-    if full_ring is None:
-        draw.ellipse(outer_box, outline=RING_TRACK, width=ring_width)
-    else:
-        draw.ellipse(outer_box, outline=full_ring, width=ring_width)
-
-    if pct is not None and pct > 0:
-        if pct >= 100:
-            draw.ellipse(outer_box, outline=progress_color, width=ring_width)
+        low = urgent or pct <= LOW_BATTERY_LEVEL
+        critical = pct <= CRITICAL_BATTERY_LEVEL
+        if stale:
+            text_color = COLOR_TEXT_UNKNOWN
+            bar_color = BAR_STALE
         else:
-            draw.arc(
-                outer_box,
-                start=-90,
-                end=-90 + (360 * pct / 100.0),
-                fill=progress_color,
-                width=ring_width,
-            )
+            if critical:
+                text_color = WARN_CRITICAL
+            elif low:
+                text_color = WARN_LOW
+            else:
+                text_color = COLOR_TEXT
+            if charging is True:
+                # Charging is shown by the bright-blue bar; digits still keep
+                # their low-battery colour when the percentage is low.
+                bar_color = BAR_CHARGING
+            elif critical:
+                bar_color = WARN_CRITICAL
+            elif low:
+                bar_color = WARN_LOW
+            else:
+                bar_color = DEVICE_BAR_COLORS.get(kind, OTHER_BAR)
 
-    # Device-coloured background disc (integer inset = ring width).
-    draw.ellipse(disc_box, fill=tile_color)
+    if bar_color is not None and pct is not None and pct > 0:
+        full_width = bar_x1 - bar_x0 + 1
+        fill_width = max(bar_h, int(round(full_width * pct / 100.0)))
+        fill_width = min(fill_width, full_width)
+        draw.rounded_rectangle(
+            (bar_x0, bar_y0, bar_x0 + fill_width - 1, bar_y1),
+            radius=bar_radius,
+            fill=bar_color,
+        )
 
-    # Digits are the only foreground element.  Fit the glyph ink, not the
-    # font's line box, to the inner disc and target ~70 % icon height.
-    inner_width = pixels - 2 * ring_width
-    max_width = max(6, inner_width - 1)
-    target_height = max(8, int(round(pixels * 0.70)))
+    # Digits are the only foreground element and deliberately stop two native
+    # pixels above the bar.  Fit the glyph ink, not the font's line box.
+    max_width = max(6, pixels - 2 * TEXT_SIDE_MARGIN)
+    available_height = max(8, pixels - bar_h - TEXT_BAR_GAP)
+    target_height = min(
+        available_height,
+        max(8, int(round(pixels * TEXT_HEIGHT_RATIO))),
+    )
     font, bbox = _fit_tray_text(
         draw,
         text,
         max_width=max_width,
         max_height=target_height,
-        max_font_size=pixels,
+        max_font_size=int(round(pixels * MAX_FONT_SCALE)),
     )
     glyph_w = bbox[2] - bbox[0]
     glyph_h = bbox[3] - bbox[1]
     x = (pixels - glyph_w) // 2 - bbox[0]
-    y = (pixels - glyph_h) // 2 - bbox[1]
+    text_bottom = pixels - bar_h - TEXT_BAR_GAP  # exclusive row below glyph
+    y = text_bottom - glyph_h - bbox[1]
     draw.text((x, y), text, font=font, fill=text_color)
 
     return img
@@ -310,33 +322,52 @@ def save_preview(path: Path) -> None:
     """README preview: honest nearest-neighbour zoom of the native 24 px icons."""
     native = 24
     states = [
-        ("鼠标 85%", "蓝色背景 · 2.4G", make_icon(85, False, kind=DeviceKind.MOUSE, size=native)),
+        (
+            "鼠标 85%",
+            "蓝色状态条",
+            make_icon(85, False, kind=DeviceKind.MOUSE, size=native),
+        ),
         (
             "键盘 91%",
-            "紫色背景 · 休眠灰环",
-            make_icon(91, None, kind=DeviceKind.KEYBOARD, stale=True, size=native),
+            "紫色状态条",
+            make_icon(91, None, kind=DeviceKind.KEYBOARD, size=native),
+        ),
+        (
+            "耳机 76%",
+            "青色状态条",
+            make_icon(76, None, kind=DeviceKind.HEADSET, size=native),
+        ),
+        (
+            "手柄 88%",
+            "橙色状态条",
+            make_icon(88, False, kind=DeviceKind.GAMEPAD, size=native),
         ),
         (
             "手柄 15%",
-            "橙色背景 · 低电琥珀环",
+            "琥珀黄：数字与条一起变色",
             make_icon(15, False, kind=DeviceKind.GAMEPAD, urgent=True, size=native),
         ),
         (
             "耳机 9%",
-            "青色背景 · 告急红环常驻",
+            "红色：数字与条一起告急",
             make_icon(9, None, kind=DeviceKind.HEADSET, urgent=True, size=native),
         ),
         (
             "鼠标 70%",
-            "蓝色背景 · 充电亮蓝环",
+            "充电中：亮蓝条",
             make_icon(70, True, kind=DeviceKind.MOUSE, size=native),
         ),
-        ("无读数", "离线 / 暂无设备", make_icon(None, None, kind=None, stale=True, size=native)),
+        (
+            "键盘 91%",
+            "休眠：数字与条一起变灰",
+            make_icon(91, None, kind=DeviceKind.KEYBOARD, stale=True, size=native),
+        ),
+        ("无读数", "灰色 -- / 空轨道", make_icon(None, None, size=native)),
     ]
     bg = "#1D2125"
     fg = "#E5E7EB"
     muted = "#9CA3AF"
-    cell_w, cell_h = 208, 192
+    cell_w, cell_h = 196, 192
     preview = Image.new("RGB", (cell_w * len(states), cell_h), bg)
     d = ImageDraw.Draw(preview)
     label_font = _cjk_font(17, bold=True)
@@ -357,7 +388,7 @@ class IconCache:
 
     The caller compares its key with the last applied key and only assigns
     ``icon.icon`` when it changes, so HICON creation happens on actual device /
-    percentage / status changes rather than every timer tick or empty rotation.
+    percentage / status changes rather than every timer tick.
     """
 
     def __init__(self, maxsize: int = 64) -> None:

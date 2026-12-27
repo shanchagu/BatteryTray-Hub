@@ -101,7 +101,7 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(is_urgent(charging))
         unknown = apply_observation(None, observation(percent=15, charging=None), now=100.0)
         self.assertTrue(is_urgent(unknown))
-        okay = apply_observation(None, observation(percent=21), now=100.0)
+        okay = apply_observation(None, observation(percent=16), now=100.0)
         self.assertFalse(is_urgent(okay))
         sleeping = apply_observation(
             low, observation(percent=None, charging=False), now=110.0

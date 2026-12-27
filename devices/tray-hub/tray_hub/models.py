@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import Enum
 
-LOW_BATTERY_LEVEL = 20
+LOW_BATTERY_LEVEL = 15
+CRITICAL_BATTERY_LEVEL = 10
 DEFAULT_OFFLINE_AFTER_SECONDS = 10 * 60
 
 
