@@ -289,6 +289,7 @@ class TrayApp:
             set_rotation_seconds=self._on_set_rotation_seconds,
             set_pinned=self._on_set_pinned,
             refresh_device=self._on_refresh_device,
+            remove_device=self._on_remove_device,
             rescan=self._on_rescan,
             set_poll_seconds=self._on_set_poll_seconds,
             toggle_autostart=self._on_toggle_autostart,
@@ -416,6 +417,13 @@ class TrayApp:
     def _on_refresh_device(self, device_id: str) -> None:
         self.logger.info("refresh requested for %s", device_id)
         self._force_poll = True
+        self.wake_event.set()
+
+    def _on_remove_device(self, device_id: str) -> None:
+        if not self.hub.remove_offline_record(device_id, time.time()):
+            return
+        self.logger.info("offline history removed for %s", device_id)
+        self._save_config()
         self.wake_event.set()
 
     def _on_rescan(self) -> None:
@@ -676,6 +684,7 @@ def run_selftest() -> int:
             set_rotation_seconds=lambda seconds: None,
             set_pinned=lambda device_id: None,
             refresh_device=lambda device_id: None,
+            remove_device=lambda device_id: None,
             rescan=lambda: None,
             set_poll_seconds=lambda seconds: None,
             toggle_autostart=lambda: None,

@@ -8,6 +8,7 @@ from enum import Enum
 LOW_BATTERY_LEVEL = 15
 CRITICAL_BATTERY_LEVEL = 10
 DEFAULT_OFFLINE_AFTER_SECONDS = 10 * 60
+DEFAULT_OFFLINE_HISTORY_SECONDS = 24 * 60 * 60
 
 
 class DeviceKind(str, Enum):
@@ -77,6 +78,9 @@ class Device:
     last_seen: float | None = None
     note: str = ""
     status_reason: str = ""
+    logical_key: str = ""
+    session_key: str = ""
+    offline_since: float | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,8 @@ class DeviceObservation:
     note: str = ""
     online_only: bool = False
     status_reason: str = ""
+    logical_key: str = ""
+    session_key: str = ""
 
 
 def clean_percent(value: object) -> int | None:
@@ -127,6 +133,15 @@ def apply_observation(
         "name": observation.name or (previous.name if previous else observation.kind.label),
         "kind": observation.kind,
         "transport": observation.transport or (previous.transport if previous else ""),
+        "logical_key": (
+            observation.logical_key
+            or (previous.logical_key if previous else "")
+            or observation.id
+        ),
+        "session_key": (
+            observation.session_key
+            or (previous.session_key if previous else "")
+        ),
     }
 
     if percent is not None:
@@ -183,6 +198,17 @@ def apply_observation(
                 observation.status_reason
                 or (previous.status_reason if previous else "")
             ),
+            offline_since=(
+                None
+                if fresh_enough
+                else (
+                    previous.offline_since
+                    if previous is not None
+                    and previous.status is DeviceStatus.OFFLINE
+                    and previous.offline_since is not None
+                    else now
+                )
+            ),
         )
 
     return Device(
@@ -194,6 +220,13 @@ def apply_observation(
         last_seen=previous.last_seen if previous else None,
         note=observation.note,
         status_reason=observation.status_reason,
+        offline_since=(
+            previous.offline_since
+            if previous is not None
+            and previous.status is DeviceStatus.OFFLINE
+            and previous.offline_since is not None
+            else now
+        ),
     )
 
 
@@ -229,6 +262,7 @@ def expire_sleeping(
             device,
             status=DeviceStatus.OFFLINE,
             note="超过离线阈值仍未读到电量",
+            offline_since=now,
         )
     return device
 

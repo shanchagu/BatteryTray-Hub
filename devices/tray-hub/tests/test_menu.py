@@ -45,7 +45,7 @@ class FakeProvider:
 
 
 def noop_actions() -> MenuActions:
-    return MenuActions(*([lambda *args: None] * 9))
+    return MenuActions(*([lambda *args: None] * 10))
 
 
 class MenuTests(unittest.TestCase):
@@ -125,7 +125,7 @@ class MenuTests(unittest.TestCase):
         self.assertIn("固定显示该设备", labels)
         self.assertIn("立即刷新", labels)
 
-    def test_offline_device_is_disabled_and_grey_in_the_native_menu(self):
+    def test_offline_device_has_a_manual_remove_submenu(self):
         self.provider.observations = [
             obs("mouse", DeviceKind.MOUSE, 85),
             obs("keyboard", DeviceKind.KEYBOARD, None, present=False, note="拔掉了"),
@@ -138,8 +138,12 @@ class MenuTests(unittest.TestCase):
         )
         labels = self.labels(menu)
         index = next(i for i, label in enumerate(labels) if label.startswith("键盘"))
-        self.assertFalse(menu.items[index].enabled)
-        self.assertTrue(menu.items[index].submenu is None)
+        self.assertTrue(menu.items[index].enabled)
+        self.assertTrue(menu.items[index].submenu is not None)
+        submenu_labels = self.labels(menu.items[index].submenu)
+        self.assertIn("移除离线记录", submenu_labels)
+        detail = next(i for i, label in enumerate(submenu_labels) if label.startswith("状态：离线"))
+        self.assertFalse(menu.items[index].submenu.items[detail].enabled)
         self.assertEqual(labels[0], "已识别 2 台 · 已接入 1 台")
 
     def test_summary_with_no_devices(self):
@@ -181,6 +185,7 @@ class MenuTests(unittest.TestCase):
             set_rotation_seconds=record("rotation"),
             set_pinned=record("pin"),
             refresh_device=record("refresh"),
+            remove_device=record("remove"),
             rescan=record("rescan"),
             set_poll_seconds=record("poll"),
             toggle_autostart=record("autostart"),

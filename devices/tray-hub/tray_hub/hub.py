@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 
 from .models import (
     DEFAULT_OFFLINE_AFTER_SECONDS,
+    DEFAULT_OFFLINE_HISTORY_SECONDS,
     Device,
     DeviceObservation,
     DeviceStatus,
@@ -43,11 +44,13 @@ class DeviceHub:
         config: Config | None = None,
         persisted_alerts: dict[str, NotifyState] | None = None,
         offline_after_seconds: float = DEFAULT_OFFLINE_AFTER_SECONDS,
+        offline_history_seconds: float = DEFAULT_OFFLINE_HISTORY_SECONDS,
         logger: logging.Logger | None = None,
     ) -> None:
         self.providers = tuple(providers)
         self.config = config or Config()
         self.offline_after_seconds = float(offline_after_seconds)
+        self.offline_history_seconds = float(offline_history_seconds)
         self.logger = logger or logging.getLogger("BatteryTrayHub")
         self._lock = threading.RLock()
         self._devices: dict[str, Device] = {}
@@ -112,6 +115,13 @@ class DeviceHub:
                     and device.last_seen is not None
                 ):
                     due = min(due, device.last_seen + self.offline_after_seconds)
+                if (
+                    device.status is DeviceStatus.OFFLINE
+                    and device.offline_since is not None
+                ):
+                    due = min(
+                        due, device.offline_since + self.offline_history_seconds
+                    )
             return due
 
     def _provider_next_due(self, now: float) -> float | None:
@@ -205,6 +215,7 @@ class DeviceHub:
                     known.add(device_id)
                     events.extend(self._alerts.evaluate(device))
 
+            self._prune_offline_history_locked(now)
             self._refresh_scheduler_locked(now)
             next_poll = now + next_poll_seconds(
                 list(self._devices.values()), self.config
@@ -224,9 +235,75 @@ class DeviceHub:
                 if updated != device:
                     self._devices[device_id] = updated
                     changed = True
+            expired = [
+                device_id
+                for device_id, device in self._devices.items()
+                if device.status is DeviceStatus.OFFLINE
+                and device.offline_since is not None
+                and now - device.offline_since >= self.offline_history_seconds
+            ]
+            for device_id in expired:
+                self._remove_device_locked(device_id)
+                changed = True
             if changed:
                 self._refresh_scheduler_locked(now)
             return changed
+
+    def _remove_device_locked(self, device_id: str) -> bool:
+        if self._devices.pop(device_id, None) is None:
+            return False
+        for known in self._provider_devices.values():
+            known.discard(device_id)
+        if self.scheduler.pinned_device == device_id:
+            self.scheduler.set_pinned(None)
+            self.config.pinned_device = None
+        return True
+
+    def _prune_offline_history_locked(self, now: float) -> None:
+        """Keep one historical row per LogicalKey and none under an online row."""
+        grouped: dict[str, list[Device]] = {}
+        for device in self._devices.values():
+            grouped.setdefault(device.logical_key or device.id, []).append(device)
+        for devices in grouped.values():
+            active = [
+                device
+                for device in devices
+                if device.status is not DeviceStatus.OFFLINE
+            ]
+            offline = [
+                device
+                for device in devices
+                if device.status is DeviceStatus.OFFLINE
+            ]
+            if active:
+                for device in offline:
+                    self._remove_device_locked(device.id)
+                continue
+            if len(offline) <= 1:
+                continue
+            keep = max(
+                offline,
+                key=lambda item: (
+                    item.updated_at or 0.0,
+                    item.last_seen or 0.0,
+                    item.id,
+                ),
+            )
+            for device in offline:
+                if device.id != keep.id:
+                    self._remove_device_locked(device.id)
+
+    def remove_offline_record(self, device_id: str, now: float) -> bool:
+        """Manually remove one historical offline record."""
+        with self._lock:
+            device = self._devices.get(device_id)
+            if device is None or device.status is not DeviceStatus.OFFLINE:
+                return False
+            removed = self._remove_device_locked(device_id)
+            if removed:
+                self._refresh_scheduler_locked(now)
+                self.logger.info("removed offline history for %s", device_id)
+            return removed
 
     def tick_rotation(self, now: float) -> None:
         with self._lock:

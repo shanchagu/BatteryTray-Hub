@@ -46,6 +46,20 @@ NO_PROFILE_NOTE = "已连接（无电量协议）"
 REMOVED_NOTE = "HID 设备已移除"
 ACCESS_DENIED_NOTE = "ERROR_ACCESS_DENIED：无法访问 HID 设备"
 READ_FAILED_NOTE = "已连接（无电量协议；读取失败）"
+_INVALID_SERIALS = {
+    "",
+    "0",
+    "00000000",
+    "000000000000",
+    "FFFFFFFF",
+    "FFFFFFFFFFFFFFFF",
+    "1234567890",
+    "N/A",
+    "NA",
+    "NONE",
+    "NULL",
+    "UNKNOWN",
+}
 
 
 def _path_text(path: bytes | str) -> str:
@@ -85,6 +99,17 @@ def _find_usage(entries: tuple[dict, ...], page: int, usage: int) -> dict | None
         if entry.get("usage_page") == page and entry.get("usage") == usage:
             return entry
     return None
+
+
+def _valid_serial(raw: object) -> str:
+    text = " ".join(str(raw or "").strip().split())
+    if not text or len(text) < 4 or len(text) > 128:
+        return ""
+    if text.upper() in _INVALID_SERIALS:
+        return ""
+    if len(set(text)) <= 2:
+        return ""
+    return text
 
 
 class WindowsHidApi:
@@ -292,6 +317,7 @@ class _ProfileHidReader:
 @dataclass
 class _HidState:
     key: str
+    logical_key: str
     group: HidGroup
     profile: BatteryProfile | None
     source_node_id: str
@@ -342,6 +368,22 @@ class Hid24GBatteryProvider:
     @staticmethod
     def _group_key(vendor_id: int, product_id: int, group_id: str) -> str:
         return f"hid24g:{vendor_id:04X}:{product_id:04X}:{group_id}"
+
+    @staticmethod
+    def _serial(group: HidGroup) -> str:
+        for entry in group.entries:
+            serial = _valid_serial(entry.get("serial_number"))
+            if serial:
+                return serial
+        return ""
+
+    def _logical_key(self, group: HidGroup, role: DeviceKind) -> str:
+        serial = self._serial(group)
+        if serial:
+            return (
+                f"hid24g:sn:{group.vendor_id:04X}:{group.product_id:04X}:{serial}"
+            )
+        return f"hid24g:{group.vendor_id:04X}:{group.product_id:04X}:{role.value}"
 
     @staticmethod
     def _infer_kind(group: HidGroup) -> DeviceKind:
@@ -432,7 +474,7 @@ class Hid24GBatteryProvider:
             and state.status_reason is BatteryStatusReason.Ok
         )
         return UnifiedDeviceBattery(
-            device_key=state.key,
+            device_key=state.logical_key,
             display_name=state.name,
             transport=BatteryTransport.Dongle24G,
             battery_percent=state.percent if has_reading else None,
@@ -454,6 +496,7 @@ class Hid24GBatteryProvider:
             device_kind=state.kind,
             charging=None,
             note=state.note,
+            session_key=state.key,
         )
 
     def _schedule(self, state: _HidState, now: float) -> None:
@@ -502,10 +545,13 @@ class Hid24GBatteryProvider:
             source = self._source_path(group, profile)
             name = self._display_name(group, profile)
             kind = profile.kind if profile is not None else self._infer_kind(group)
+            role = self._infer_kind(group)
+            logical_key = self._logical_key(group, role)
             previous = self._states.get(key)
             if previous is None:
                 state = _HidState(
                     key=key,
+                    logical_key=logical_key,
                     group=group,
                     profile=profile,
                     source_node_id=source,
@@ -531,6 +577,7 @@ class Hid24GBatteryProvider:
             )
             was_connected = previous.connected
             previous.group = group
+            previous.logical_key = logical_key
             previous.profile = profile
             previous.source_node_id = source
             previous.name = name

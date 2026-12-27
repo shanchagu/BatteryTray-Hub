@@ -251,6 +251,10 @@ class ProfileReadTests(HidTestCase):
         self.assertEqual(len(records), 2)
         self.assertEqual(
             {item.device_key for item in records},
+            {"hid24g:1234:0001:other"},
+        )
+        self.assertEqual(
+            {item.session_key for item in records},
             {
                 "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT1",
                 "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT2",
@@ -275,7 +279,7 @@ class ProfileReadTests(HidTestCase):
         self.provider.poll(1002.0)
         self.backend.entries = receiver_entries(CMD_2, IN_2)
         records = self.provider.poll(1047.0)
-        by_port = {item.device_key.rsplit("\\", 1)[-1]: item for item in records}
+        by_port = {item.session_key.rsplit("\\", 1)[-1]: item for item in records}
         removed = by_port["PORT1"]
         kept = by_port["PORT2"]
         self.assertFalse(removed.is_connected)
@@ -294,7 +298,7 @@ class ProfileReadTests(HidTestCase):
         self.provider.poll(1047.0)
         self.backend.entries = receiver_entries(CMD_1, IN_1) + receiver_entries(CMD_2, IN_2)
         waiting = self.provider.poll(1047.5)
-        replugged = next(item for item in waiting if item.device_key.endswith("PORT1"))
+        replugged = next(item for item in waiting if item.session_key.endswith("PORT1"))
         self.assertTrue(replugged.is_connected)
         self.assertIsNone(replugged.battery_percent)
         self.assertIs(replugged.status_reason, BatteryStatusReason.Unsupported)
@@ -305,7 +309,7 @@ class ProfileReadTests(HidTestCase):
         self.provider.poll(1000.0)
         self.backend.denied.add(CMD_2)
         records = self.provider.poll(1002.0)
-        denied = next(item for item in records if item.device_key.endswith("PORT2"))
+        denied = next(item for item in records if item.session_key.endswith("PORT2"))
         self.assertTrue(denied.is_connected)
         self.assertIsNone(denied.battery_percent)
         self.assertIs(denied.status_reason, BatteryStatusReason.Unsupported)
@@ -315,7 +319,7 @@ class ProfileReadTests(HidTestCase):
         self.provider.poll(1000.0)
         self.backend.feature_replies[CMD_1] = (IN_1, [FRAME_OUT_OF_RANGE])
         records = self.provider.poll(1002.0)
-        first = next(item for item in records if item.device_key.endswith("PORT1"))
+        first = next(item for item in records if item.session_key.endswith("PORT1"))
         self.assertTrue(first.is_connected)
         self.assertIsNone(first.battery_percent)
         self.assertIs(first.status_reason, BatteryStatusReason.Unsupported)
@@ -384,6 +388,42 @@ class ProfileReadTests(HidTestCase):
         store = ProfileStore(self.profiles_dir)
         store.load()
         self.assertEqual([profile.id for profile in store.profiles], ["test-receiver"])
+
+    def test_valid_serial_dominates_logical_key(self):
+        entries = receiver_entries(CMD_1, IN_1) + receiver_entries(CMD_2, IN_2)
+        for entry, serial in zip(entries[:2], ("SERIAL-A", "SERIAL-A")):
+            entry["serial_number"] = serial
+        for entry, serial in zip(entries[2:], ("SERIAL-B", "SERIAL-B")):
+            entry["serial_number"] = serial
+        groups = {
+            str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+            str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
+            str(CMD_2): "USB\\VID_1234&PID_0001\\PORT2",
+            str(IN_2): "USB\\VID_1234&PID_0001\\PORT2",
+        }
+        provider, _ = self.make_provider(entries, groups)
+        records = provider.poll(1000.0)
+        self.assertEqual(
+            {item.device_key for item in records},
+            {
+                "hid24g:sn:1234:0001:SERIAL-A",
+                "hid24g:sn:1234:0001:SERIAL-B",
+            },
+        )
+
+    def test_placeholder_or_missing_serial_falls_back_to_vid_pid_role(self):
+        entries = receiver_entries(CMD_1, IN_1)
+        for entry in entries:
+            entry["serial_number"] = "000000000000"
+        provider, _ = self.make_provider(
+            entries,
+            {
+                str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+                str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
+            },
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertEqual(record.device_key, "hid24g:1234:0001:other")
 
 
 class PnpGroupingTests(unittest.TestCase):

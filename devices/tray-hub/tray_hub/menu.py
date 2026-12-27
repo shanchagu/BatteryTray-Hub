@@ -166,6 +166,7 @@ class MenuActions:
     set_rotation_seconds: Callable[[int], None]
     set_pinned: Callable[[str | None], None]
     refresh_device: Callable[[str], None]
+    remove_device: Callable[[str], None]
     rescan: Callable[[], None]
     set_poll_seconds: Callable[[int], None]
     toggle_autostart: Callable[[], None]
@@ -207,9 +208,18 @@ def build_menu(
     for device in devices:
         title = device_menu_title(device)
         if device.status is DeviceStatus.OFFLINE:
-            # Native Windows menus only expose "grey" through disabled items;
-            # the bottom "重新扫描设备" action is how offline entries come back.
-            root.append(pystray.MenuItem(title, None, enabled=False))
+            offline_items = [
+                pystray.MenuItem(line, None, enabled=False)
+                for line in device_detail_lines(device)
+            ]
+            offline_items.append(pystray.Menu.SEPARATOR)
+            offline_items.append(
+                pystray.MenuItem(
+                    "移除离线记录",
+                    _action(actions.remove_device, device.id),
+                )
+            )
+            root.append(pystray.MenuItem(title, pystray.Menu(*offline_items)))
             continue
 
         detail_items: list[pystray.MenuItem] = [

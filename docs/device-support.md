@@ -2,7 +2,7 @@
 
 | 通道 / 设备 | 版本 | 电量来源 | 是否内置厂商协议 | 无数据 / 降级行为 |
 | --- | --- | --- | --- | --- |
-| BatteryTray Hub | v2.0.0 | HFP、可选 BLE、通用 HID 规则引擎 | **否（2.4G 私有协议全部外置）** | 无匹配 Profile 或读取失败时显示「已连接（无电量协议）」 |
+| BatteryTray Hub | v2.0.1 | HFP、可选 BLE、通用 HID 规则引擎 | **否（2.4G 私有协议全部外置）** | 无匹配 Profile 或读取失败时显示「已连接（无电量协议）」 |
 | 经典蓝牙耳机（WH-CH520 实测） | v1.4.0 起 | Windows HFP 缓存 `DEVPKEY_Bluetooth_Battery` | 是（HFP 属于 Windows 标准缓存） | 断开即离线；属性缺失时在线显示「已连接（无电量协议）」 |
 | BLE GATT 外设 | v1.5.0 起，默认关闭 | 可选 `bleak` 读取 `0x180F` / `0x2A19` | 是（GATT 标准服务） | 不再广播 / 读取失败 → 离线；默认包不启用 |
 | 2.4G 鼠标、键盘、手柄 | v2.0.0 起外置 | 外部 `profiles/*.json` 规则 | **否** | 未匹配 → `Connected / null / NoProfile`；匹配但读取失败 / 越界 / 拒绝访问 → `Unsupported` |
@@ -13,6 +13,7 @@
 - 按外部 Profile 打开目标 Usage，执行 Feature / Output 查询，读取 Input / Feature Report，应用 Report ID、签名、offset、mask、scale、合法区间。
 - 延迟 2 秒首读、已匹配设备 45 秒兜底、拔掉清空当前值、短生命周期句柄在 `finally` 中释放。
 - 不包含任何厂商 VID/PID、报告布局、校验算法或解析分支。
+- 列表去重与持久化使用 LogicalKey：2.4G 优先有效序列号，否则 VID+PID+DeviceRole；完整 USB 实例路径只作 SessionKey。换口时同 LogicalKey 的新在线会话接管旧离线记录；只有同 LogicalKey 的多个会话同时在线才并存。离线历史默认 24 小时 TTL，并可从右键菜单手动移除。
 
 ## 外部 Profile
 

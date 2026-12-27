@@ -39,7 +39,9 @@ def main() -> int:
             )
             print(
                 f"  primary={record.primary_node_id or '-'} "
-                f"source={record.source_node_id or '-'} adapter={record.adapter_id or '-'}"
+                f"source={record.source_node_id or '-'} "
+                f"session={record.session_key or '-'} "
+                f"adapter={record.adapter_id or '-'}"
             )
     finally:
         aggregator.close()

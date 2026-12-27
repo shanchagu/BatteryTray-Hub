@@ -1,6 +1,6 @@
 # BatteryTray Hub
 
-一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.0** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
+一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.1** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库的 Hub 核心**不内置任何厂商 2.4G 电量解析分支，也不附带厂商 Profile**；仅提供通用 HID 发现 / 读写通道与外部 Profile 扩展点。未匹配规则的设备默认显示**「已连接（无电量协议）」**，这是预期降级，不是 Bug。
 
@@ -88,7 +88,10 @@
 
 ## 调度与去重
 
-- 蓝牙键：`bluetooth:<归一化 MAC>`；2.4G 键：`hid24g:<VID>:<PID>:<USB 实例路径>`。同一物理接收器的多个 HID 集合不会重复出卡。
+- **LogicalKey 用于列表与持久化**：蓝牙为 `bluetooth:<归一化 MAC>`；2.4G 优先使用有效设备序列号 `hid24g:sn:<VID>:<PID>:<serial>`，没有有效序列号时退化到 `hid24g:<VID>:<PID>:<DeviceRole>`（DeviceRole 为 mouse / keyboard / gamepad / other）。占位序列号（全 0、`N/A`、重复字符等）会被判为无效。
+- **SessionKey 只作当前会话句柄键**：2.4G 的完整 USB 实例路径仍用于区分物理接收器、追踪当前句柄和插拔，但不再进入 DeviceKey / 持久化主键。
+- **换口接管**：同一 LogicalKey 的新会话在线时，旧离线记录会被原地接管并删除；同一 LogicalKey 只有**同时在线**的多个会话才允许各占一张卡片。没有在线设备时最多保留一条最近的离线历史。
+- **历史清理**：离线记录默认保留 24 小时 TTL 后自动清理；右键离线设备 →「移除离线记录」可手动删除。基础设备 ID 由 LogicalKey 推导，固定显示与提醒状态不随 USB 换口变化；只有并发在线副本才附加 Session 后缀。
 - 接入或重新插入后延迟 2 秒首读；已匹配的 HID / HFP / BLE 设备每 30–60 秒兜底，默认 45 秒；应用每 2 秒检查一次拓扑签名，插拔 / 连接变化立即刷新。
 - 未匹配 Profile 的设备不做无意义的轮询；手动刷新会重新加载 `profiles/`，因此补上规则后无需重启 Hub。
 - 右键「电量刷新间隔」可选 30 / 45 / 60 秒。旧配置字段 `poll_minutes` 不再按分钟解释，升级后使用 45 秒默认值。
@@ -112,7 +115,7 @@ UnifiedDeviceBattery(
 
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.9.0/BatteryTrayHub-v2.0.0-win64.zip) 下载 `BatteryTrayHub-v2.0.0-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.10.0/BatteryTrayHub-v2.0.1-win64.zip) 下载 `BatteryTrayHub-v2.0.1-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
 
 运行时数据默认写在程序旁的 `data/`（不可写时退到 `%LOCALAPPDATA%\BatteryTrayHubData`）。**从 v1.x 升级到 v2.0.0：** 之前内置的双飞燕 / Compx / 飞智等 2.4G 适配已从核心移除；需要继续读取这些设备时，请按上面的契约把自己的规则放进 `profiles/`，或使用外部桥接。未提供规则时设备仍然显示，但电量为未知。
 

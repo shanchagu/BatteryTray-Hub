@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -91,26 +92,40 @@ class UnifiedBatteryProvider:
 
     def poll(self, now: float) -> list[DeviceObservation]:
         observations: list[DeviceObservation] = []
+        by_logical: dict[str, list] = {}
         for record in self.aggregator.poll(now):
-            # ``present`` means "has a current usable reading" here.  Missing
-            # devices therefore become offline immediately and no stale
-            # percentage is handed to the hub as a live value.
-            observations.append(
-                DeviceObservation(
-                    id=record.hub_id,
-                    name=record.display_name,
-                    kind=record.device_kind,
-                    percent=record.battery_percent if record.is_connected else None,
-                    charging=record.charging,
-                    transport=record.transport.label,
-                    present=record.is_connected,
-                    note=record.note,
-                    online_only=(
-                        record.is_connected and record.battery_percent is None
-                    ),
-                    status_reason=record.status_reason.value,
+            by_logical.setdefault(record.logical_key, []).append(record)
+        for logical_key in sorted(by_logical):
+            records = by_logical[logical_key]
+            # The base row id is the logical key (stable across USB ports).
+            # Only genuinely simultaneous online sessions receive a session
+            # suffix; offline shadows were already removed by the aggregator.
+            for index, record in enumerate(records):
+                row_id = record.hub_id
+                if index > 0:
+                    session = record.session_key or record.source_node_id or str(index)
+                    digest = hashlib.sha1(session.encode("utf-8")).hexdigest()[:8]
+                    row_id = f"{row_id}#{digest}"
+                observations.append(
+                    DeviceObservation(
+                        id=row_id,
+                        name=record.display_name,
+                        kind=record.device_kind,
+                        percent=(
+                            record.battery_percent if record.is_connected else None
+                        ),
+                        charging=record.charging,
+                        transport=record.transport.label,
+                        present=record.is_connected,
+                        note=record.note,
+                        online_only=(
+                            record.is_connected and record.battery_percent is None
+                        ),
+                        status_reason=record.status_reason.value,
+                        logical_key=record.logical_key,
+                        session_key=record.session_key,
+                    )
                 )
-            )
         return observations
 
     def topology_signature(self) -> tuple[object, ...]:

@@ -79,6 +79,12 @@ class UnifiedDeviceBattery:
     note: str = ""
     primary_node_id: str = ""
     adapter_id: str = ""
+    session_key: str = ""
+
+    @property
+    def logical_key(self) -> str:
+        """Stable list/persistence identity; ``session_key`` is only the handle."""
+        return self.device_key
 
     @property
     def is_connected(self) -> bool:

@@ -141,9 +141,39 @@ class BatteryAggregator:
             for record in valid:
                 grouped.setdefault(record.device_key, []).append(record)
 
-        merged = [self._merge(records) for _, records in sorted(grouped.items())]
+        merged: list[UnifiedDeviceBattery] = []
+        for logical_key, records in sorted(grouped.items()):
+            merged.extend(self._merge_group(logical_key, records))
         self._last_records = merged
         return merged
+
+    def _merge_group(
+        self, logical_key: str, records: list[UnifiedDeviceBattery]
+    ) -> list[UnifiedDeviceBattery]:
+        online = [record for record in records if record.is_connected]
+        if logical_key.startswith("bluetooth:"):
+            # HFP/BLE are two views of one Bluetooth device, never two cards.
+            if online:
+                return [self._merge(online)]
+            return [max(records, key=self._offline_rank)]
+        if online:
+            # Identical 2.4G receivers without serials can be online at once.
+            # Each physical session (USB instance/path) gets its own card, while
+            # every offline shadow of the same LogicalKey is discarded.
+            by_session: dict[str, list[UnifiedDeviceBattery]] = {}
+            for record in online:
+                session = record.session_key or record.source_node_id or record.device_key
+                by_session.setdefault(session, []).append(record)
+            return [
+                self._merge(by_session[session])
+                for session in sorted(by_session)
+            ]
+        # No online device: keep one newest historical record per LogicalKey.
+        return [max(records, key=self._offline_rank)]
+
+    @staticmethod
+    def _offline_rank(record: UnifiedDeviceBattery) -> tuple[datetime, int]:
+        return (_timestamp(record), record.confidence.rank)
 
     @staticmethod
     def _merge(records: list[UnifiedDeviceBattery]) -> UnifiedDeviceBattery:

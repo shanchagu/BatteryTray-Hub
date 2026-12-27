@@ -35,6 +35,7 @@ def battery(
     kind=DeviceKind.OTHER,
     source="source",
     updated=None,
+    session_key="",
 ):
     connected = percent is not None if connected is None else connected
     return UnifiedDeviceBattery(
@@ -60,6 +61,7 @@ def battery(
         last_updated_utc=updated or datetime(2026, 1, 1, tzinfo=timezone.utc),
         source_node_id=source,
         device_kind=kind,
+        session_key=session_key,
     )
 
 
@@ -160,18 +162,32 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(record.source_node_id, "hfp-node")
 
     def test_two_identical_receivers_are_not_merged(self):
-        other = "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT2"
         source = FakeSource(
             "hid",
             BatteryTransport.Dongle24G,
             [
-                battery(HID_KEY, BatteryTransport.Dongle24G, 80, kind=DeviceKind.MOUSE),
-                battery(other, BatteryTransport.Dongle24G, 55, kind=DeviceKind.MOUSE),
+                battery(
+                    HID_KEY,
+                    BatteryTransport.Dongle24G,
+                    80,
+                    kind=DeviceKind.MOUSE,
+                    session_key="USB\\PORT1",
+                ),
+                battery(
+                    HID_KEY,
+                    BatteryTransport.Dongle24G,
+                    55,
+                    kind=DeviceKind.MOUSE,
+                    session_key="USB\\PORT2",
+                ),
             ],
         )
         records = BatteryAggregator([source]).poll(1000.0)
         self.assertEqual(len(records), 2)
-        self.assertEqual({item.device_key for item in records}, {HID_KEY, other})
+        self.assertEqual({item.logical_key for item in records}, {HID_KEY})
+        self.assertEqual(
+            {item.session_key for item in records}, {"USB\\PORT1", "USB\\PORT2"}
+        )
 
     def test_source_exception_marks_its_previous_records_offline(self):
         source = FakeSource(
@@ -262,6 +278,109 @@ class DedupTests(unittest.TestCase):
         sources = default_providers()
         self.assertEqual([provider.id for provider in sources], ["unified"])
         self.assertEqual([source.id for source in sources[0].aggregator.sources], ["bluetooth-hfp", "hid-24g"])
+
+
+class LogicalKeyTests(unittest.TestCase):
+    LOGICAL = "hid24g:1234:0001:other"
+
+    def record(self, percent, session, *, connected=None):
+        return battery(
+            self.LOGICAL,
+            BatteryTransport.Dongle24G,
+            percent,
+            connected=connected,
+            kind=DeviceKind.MOUSE,
+            source=session,
+            session_key=session,
+        )
+
+    def test_moving_receiver_to_new_port_takes_over_one_offline_row(self):
+        source = FakeSource(
+            "hid",
+            BatteryTransport.Dongle24G,
+            [self.record(None, "USB\\PORT1", connected=False)],
+        )
+        hub = DeviceHub([UnifiedBatteryProvider(aggregator=BatteryAggregator([source]))])
+        hub.poll_all(1000.0)
+        offline = hub.snapshot()
+        self.assertEqual(len(offline), 1)
+        row_id = offline[0].id
+        self.assertEqual(row_id, f"battery:{self.LOGICAL}")
+        self.assertEqual(offline[0].status, DeviceStatus.OFFLINE)
+
+        # The channel sees the old port's offline shadow plus the new online
+        # session in the same poll; only the online one may survive.
+        source.records = [
+            self.record(None, "USB\\PORT1", connected=False),
+            self.record(80, "USB\\PORT2"),
+        ]
+        hub.poll_all(1045.0)
+        online = hub.snapshot()
+        self.assertEqual(len(online), 1)
+        self.assertEqual(online[0].id, row_id)
+        self.assertEqual(online[0].status, DeviceStatus.ONLINE)
+        self.assertEqual(online[0].percent, 80)
+        self.assertEqual(online[0].logical_key, self.LOGICAL)
+        self.assertEqual(online[0].session_key, "USB\\PORT2")
+
+    def test_only_multiple_simultaneous_online_same_logical_key_coexist(self):
+        source = FakeSource(
+            "hid",
+            BatteryTransport.Dongle24G,
+            [self.record(80, "USB\\PORT1"), self.record(75, "USB\\PORT2")],
+        )
+        hub = DeviceHub([UnifiedBatteryProvider(aggregator=BatteryAggregator([source]))])
+        hub.poll_all(1000.0)
+        devices = hub.snapshot()
+        self.assertEqual(len(devices), 2)
+        self.assertTrue(all(d.status is DeviceStatus.ONLINE for d in devices))
+        self.assertEqual(len({d.id for d in devices}), 2)
+        self.assertTrue(
+            all(d.logical_key == self.LOGICAL for d in devices)
+        )
+
+        # Port 2 goes offline while port 1 stays online: no offline copy.
+        source.records = [
+            self.record(None, "USB\\PORT2", connected=False),
+            self.record(80, "USB\\PORT1"),
+        ]
+        hub.poll_all(1045.0)
+        devices = hub.snapshot()
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0].status, DeviceStatus.ONLINE)
+        self.assertEqual(devices[0].session_key, "USB\\PORT1")
+
+        # Both go away: only one historical offline row remains.
+        source.records = []
+        hub.poll_all(1090.0)
+        devices = hub.snapshot()
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0].status, DeviceStatus.OFFLINE)
+
+    def test_offline_history_has_ttl_and_can_be_removed_manually(self):
+        source = FakeSource(
+            "hid",
+            BatteryTransport.Dongle24G,
+            [self.record(None, "USB\\PORT1", connected=False)],
+        )
+        hub = DeviceHub(
+            [UnifiedBatteryProvider(aggregator=BatteryAggregator([source]))],
+            offline_history_seconds=10.0,
+        )
+        hub.poll_all(1000.0)
+        device = hub.snapshot()[0]
+        self.assertEqual(device.offline_since, 1000.0)
+        self.assertEqual(hub.next_due(1000.0), 1010.0)
+        self.assertFalse(hub.expire(1009.0))
+        self.assertEqual(len(hub.snapshot()), 1)
+        self.assertTrue(hub.expire(1010.0))
+        self.assertEqual(hub.snapshot(), [])
+
+        hub.poll_all(1100.0)
+        device = hub.snapshot()[0]
+        self.assertTrue(hub.remove_offline_record(device.id, 1101.0))
+        self.assertEqual(hub.snapshot(), [])
+        self.assertFalse(hub.remove_offline_record(device.id, 1102.0))
 
 
 class ScheduledProvider:
