@@ -1,0 +1,251 @@
+"""The hub owns device state, providers, rotation settings and alert state."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Iterable, Sequence
+
+from .models import (
+    DEFAULT_OFFLINE_AFTER_SECONDS,
+    Device,
+    DeviceObservation,
+    DeviceStatus,
+    apply_observation,
+    expire_sleeping,
+    is_rotatable,
+    mark_absent,
+    sort_devices,
+)
+from .scheduler import RotationScheduler
+from .state import (
+    POLL_CHOICES,
+    AlertEvent,
+    AlertTracker,
+    Config,
+    NotifyState,
+    next_poll_seconds,
+)
+
+
+class DeviceHub:
+    """Provider-agnostic controller behind the tray.
+
+    Providers are polled sequentially by the worker.  A provider that raises
+    is treated as having lost its devices for that poll, so its previously
+    online entries become offline instead of leaving stale "ghost" gadgets in
+    the rotation.
+    """
+
+    def __init__(
+        self,
+        providers: Iterable[object],
+        config: Config | None = None,
+        persisted_alerts: dict[str, NotifyState] | None = None,
+        offline_after_seconds: float = DEFAULT_OFFLINE_AFTER_SECONDS,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.providers = tuple(providers)
+        self.config = config or Config()
+        self.offline_after_seconds = float(offline_after_seconds)
+        self.logger = logger or logging.getLogger("BatteryTrayHub")
+        self._lock = threading.RLock()
+        self._devices: dict[str, Device] = {}
+        self._provider_devices: dict[str, set[str]] = {
+            str(getattr(provider, "id", f"provider-{index}")): set()
+            for index, provider in enumerate(self.providers)
+        }
+        self._alerts = AlertTracker(persisted_alerts)
+        self._next_poll_at = 0.0
+        self.scheduler = RotationScheduler(
+            interval_seconds=self.config.rotation_seconds,
+            paused=self.config.rotation_paused,
+            pinned_device=self.config.pinned_device,
+        )
+
+    # ----- read-only views ------------------------------------------------
+    def snapshot(self) -> list[Device]:
+        with self._lock:
+            return sort_devices(list(self._devices.values()))
+
+    def get_device(self, device_id: str | None) -> Device | None:
+        if device_id is None:
+            return None
+        with self._lock:
+            return self._devices.get(device_id)
+
+    def active_devices(self) -> list[Device]:
+        with self._lock:
+            return sort_devices([d for d in self._devices.values() if is_rotatable(d)])
+
+    def current_device(self) -> Device | None:
+        with self._lock:
+            return self._devices.get(self.scheduler.current_id or "")
+
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(1 for device in self._devices.values() if is_rotatable(device))
+
+    def online_count(self) -> int:
+        with self._lock:
+            return sum(1 for device in self._devices.values() if device.status is DeviceStatus.ONLINE)
+
+    def alert_snapshot(self) -> dict[str, NotifyState]:
+        return self._alerts.snapshot()
+
+    @property
+    def next_poll_at(self) -> float:
+        with self._lock:
+            return self._next_poll_at
+
+    def next_due(self, now: float) -> float:
+        """Earliest epoch at which the worker must wake for a state change."""
+        with self._lock:
+            due = min(self.scheduler.next_due(now), self._next_poll_at)
+            for device in self._devices.values():
+                if (
+                    device.status is DeviceStatus.SLEEPING
+                    and device.last_seen is not None
+                ):
+                    due = min(due, device.last_seen + self.offline_after_seconds)
+            return due
+
+    # ----- polling / state machine ---------------------------------------
+    def _poll_provider(self, provider: object, now: float) -> tuple[list[DeviceObservation], bool]:
+        try:
+            observations = list(provider.poll(now))  # type: ignore[attr-defined]
+        except Exception:
+            self.logger.exception("provider %s failed", getattr(provider, "id", "?"))
+            return [], False
+        valid: list[DeviceObservation] = []
+        for observation in observations:
+            if not isinstance(observation, DeviceObservation):
+                self.logger.warning(
+                    "provider %s returned a non-observation: %r",
+                    getattr(provider, "id", "?"),
+                    observation,
+                )
+                continue
+            valid.append(observation)
+        return valid, True
+
+    def poll_all(self, now: float) -> list[AlertEvent]:
+        """Poll every provider and apply the observations atomically."""
+        results: list[tuple[str, list[DeviceObservation], bool]] = []
+        for index, provider in enumerate(self.providers):
+            provider_id = str(getattr(provider, "id", f"provider-{index}"))
+            observations, ok = self._poll_provider(provider, now)
+            results.append((provider_id, observations, ok))
+
+        events: list[AlertEvent] = []
+        with self._lock:
+            for provider_id, observations, ok in results:
+                known = self._provider_devices.setdefault(provider_id, set())
+                by_id = {observation.id: observation for observation in observations}
+                for device_id in list(known - set(by_id)):
+                    previous = self._devices.get(device_id)
+                    if previous is None:
+                        continue
+                    if ok:
+                        self._devices[device_id] = mark_absent(
+                            previous, now, self.offline_after_seconds
+                        )
+                    elif previous.status is not DeviceStatus.OFFLINE:
+                        self._devices[device_id] = apply_observation(
+                            previous,
+                            DeviceObservation(
+                                id=previous.id,
+                                name=previous.name,
+                                kind=previous.kind,
+                                percent=None,
+                                charging=None,
+                                transport=previous.transport,
+                                present=False,
+                                note="采集器异常，下次扫描重试",
+                            ),
+                            now,
+                            self.offline_after_seconds,
+                        )
+
+                for device_id, observation in by_id.items():
+                    previous = self._devices.get(device_id)
+                    device = apply_observation(previous, observation, now, self.offline_after_seconds)
+                    self._devices[device_id] = device
+                    known.add(device_id)
+                    events.extend(self._alerts.evaluate(device))
+
+            self._refresh_scheduler_locked(now)
+            self._next_poll_at = now + next_poll_seconds(
+                list(self._devices.values()), self.config
+            )
+        return events
+
+    def expire(self, now: float) -> bool:
+        """Apply the sleeping -> offline timeout even between provider polls."""
+        with self._lock:
+            changed = False
+            for device_id, device in list(self._devices.items()):
+                updated = expire_sleeping(device, now, self.offline_after_seconds)
+                if updated != device:
+                    self._devices[device_id] = updated
+                    changed = True
+            if changed:
+                self._refresh_scheduler_locked(now)
+            return changed
+
+    def tick_rotation(self, now: float) -> None:
+        with self._lock:
+            self.scheduler.tick(now)
+
+    def _refresh_scheduler_locked(self, now: float) -> None:
+        self.scheduler.update(
+            [d for d in self._devices.values() if is_rotatable(d)], now
+        )
+
+    def release_missing_pin(self) -> bool:
+        """Clear a persisted pin whose device has not appeared in this run."""
+        with self._lock:
+            pinned = self.scheduler.pinned_device
+            if pinned is not None and pinned not in self._devices:
+                self.scheduler.set_pinned(None)
+                self.config.pinned_device = None
+                return True
+            return False
+
+    # ----- user controls --------------------------------------------------
+    def set_rotation_paused(self, paused: bool, now: float) -> None:
+        with self._lock:
+            self.config.rotation_paused = bool(paused)
+            self.scheduler.set_paused(bool(paused), now)
+
+    def toggle_rotation_paused(self, now: float) -> bool:
+        with self._lock:
+            paused = not self.config.rotation_paused
+            self.set_rotation_paused(paused, now)
+            return paused
+
+    def set_rotation_seconds(self, seconds: int | float, now: float) -> None:
+        with self._lock:
+            self.scheduler.set_interval(seconds, now)
+            self.config.rotation_seconds = int(seconds)
+
+    def set_poll_minutes(self, minutes: int) -> None:
+        if minutes not in POLL_CHOICES:
+            raise ValueError(f"poll interval must be one of {POLL_CHOICES}")
+        with self._lock:
+            self.config.poll_minutes = int(minutes)
+            self._next_poll_at = 0.0
+
+    def set_pinned(self, device_id: str | None, now: float) -> bool:
+        with self._lock:
+            if not self.scheduler.set_pinned(device_id, now):
+                return False
+            self.config.pinned_device = self.scheduler.pinned_device
+            return True
+
+    def toggle_pinned(self, device_id: str, now: float) -> bool:
+        with self._lock:
+            if not self.scheduler.toggle_pinned(device_id, now):
+                return False
+            self.config.pinned_device = self.scheduler.pinned_device
+            return True
