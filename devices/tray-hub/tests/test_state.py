@@ -72,16 +72,16 @@ class AlertTests(unittest.TestCase):
             False,
             NotifyState(),
             "鼠标",
-            "双飞燕 RM65",
-            "mouse:a4tech-1956",
+            "测试鼠标",
+            "mouse:example",
         )
         self.assertTrue(state.notified_15)
         self.assertFalse(state.notified_10)
         event = events[0]
         self.assertEqual(event.threshold, 15)
         self.assertEqual(event.title, "鼠标电量偏低")
-        self.assertIn("双飞燕 RM65", event.message)
-        self.assertEqual(event.device_id, "mouse:a4tech-1956")
+        self.assertIn("测试鼠标", event.message)
+        self.assertEqual(event.device_id, "mouse:example")
 
     def test_charging_only_rearms_above_15(self):
         state = NotifyState(True, True)
@@ -150,7 +150,7 @@ class ConfigAndPollTests(unittest.TestCase):
             rotation_seconds=60,
             rotation_enabled=True,
             rotation_paused=True,
-            pinned_device="mouse:a4tech-1956",
+            pinned_device="mouse:example",
         )
         save_config(path, config)
         self.assertEqual(load_config(path), config)

@@ -176,11 +176,6 @@ def hid_path_to_instance(path: bytes) -> str:
 def main():
     records = pnp_records()
     for info in hid.enumerate():
-        if (info.get("vendor_id"), info.get("product_id")) not in (
-            (0x1956, 0x3031),
-            (0x3554, 0xFA09),
-        ):
-            continue
         path = bytes(info["path"]).decode("ascii", errors="ignore")
         inst = hid_path_to_instance(info["path"])
         record = records.get(inst)

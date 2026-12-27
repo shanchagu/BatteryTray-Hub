@@ -33,7 +33,8 @@ def main() -> int:
             print(
                 f"{record.device_key} name={record.display_name!r} "
                 f"transport={record.transport.value} percent={record.battery_percent} "
-                f"online={record.is_connected} confidence={record.confidence.value} "
+                f"state={record.connection_state.value} reason={record.status_reason.value} "
+                f"confidence={record.confidence.value} "
                 f"updated={stamp} note={record.note!r}"
             )
             print(

@@ -12,6 +12,17 @@ from .models import Device, DeviceStatus, is_rotatable, is_urgent
 from .scheduler import ROTATION_CHOICES, ROTATION_LABELS
 from .state import POLL_CHOICES
 
+NO_BATTERY_PROTOCOL_TEXT = "已连接（无电量协议）"
+NO_BATTERY_PROTOCOL_REASONS = {"NoProfile", "Unsupported"}
+
+
+def has_no_battery_protocol(device: Device) -> bool:
+    return (
+        device.status is DeviceStatus.ONLINE
+        and device.percent is None
+        and device.status_reason in NO_BATTERY_PROTOCOL_REASONS
+    )
+
 
 def fmt_time(epoch: float | None) -> str:
     return time.strftime("%H:%M", time.localtime(epoch)) if epoch else "--:--"
@@ -38,6 +49,8 @@ def device_menu_title(device: Device) -> str:
     label = device.kind.label
     percent = f"{device.percent}%" if device.percent is not None else "电量未知"
     if device.status is DeviceStatus.ONLINE:
+        if has_no_battery_protocol(device):
+            return f"{label}  ·  {NO_BATTERY_PROTOCOL_TEXT}"
         parts = [label, percent]
         if is_urgent(device):
             parts.append("低电")
@@ -56,7 +69,9 @@ def device_menu_title(device: Device) -> str:
 
 
 def device_detail_lines(device: Device) -> list[str]:
-    if device.status is DeviceStatus.SLEEPING and device.last_seen:
+    if has_no_battery_protocol(device):
+        status = NO_BATTERY_PROTOCOL_TEXT
+    elif device.status is DeviceStatus.SLEEPING and device.last_seen:
         status = f"休眠（最后在线 {fmt_time(device.last_seen)}）"
     elif device.status is DeviceStatus.OFFLINE and device.last_seen:
         status = f"离线（最后在线 {fmt_time(device.last_seen)}）"
@@ -92,7 +107,10 @@ def tooltip_text(hub: object) -> str:
         elif device.status is DeviceStatus.SLEEPING:
             detail = "休眠" if device.percent is None else f"{device.percent}%（休眠）"
         else:
-            detail = f"{device.percent}%" if device.percent is not None else "--"
+            if has_no_battery_protocol(device):
+                detail = NO_BATTERY_PROTOCOL_TEXT
+            else:
+                detail = f"{device.percent}%" if device.percent is not None else "--"
             if device.charging is True:
                 detail += "（充电中）"
         parts.append(f"{device.kind.label}: {detail}")
@@ -123,6 +141,7 @@ def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
             d.updated_at,
             d.last_seen,
             d.note,
+            d.status_reason,
         )
         for d in devices
     )

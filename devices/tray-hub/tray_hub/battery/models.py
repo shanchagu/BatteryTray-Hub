@@ -37,14 +37,32 @@ class BatteryConfidence(str, Enum):
         return {BatteryConfidence.High: 3, BatteryConfidence.Medium: 2, BatteryConfidence.Low: 1}[self]
 
 
+class BatteryConnectionState(str, Enum):
+    """Whether the physical device is currently connected."""
+
+    Connected = "Connected"
+    Disconnected = "Disconnected"
+
+
+class BatteryStatusReason(str, Enum):
+    """Why a record does or does not have a current battery percentage."""
+
+    Ok = "Ok"
+    NoProfile = "NoProfile"
+    Unsupported = "Unsupported"
+    Disconnected = "Disconnected"
+
+
 @dataclass(frozen=True)
 class UnifiedDeviceBattery:
     """One physical device after PnP nodes and channels have been merged.
 
-    A channel provider returns this record too.  ``is_connected`` means "this
-    record has a current, usable reading", not merely that a receiver is
-    plugged in; disconnected, asleep or unreadable devices keep their identity
-    and ``last_updated_utc`` but expose ``battery_percent=None``.
+    A channel provider returns this record too.  Connection state and battery
+    availability are independent: a connected HID device without a matching
+    profile is ``Connected`` with ``battery_percent=None`` and
+    ``status_reason=NoProfile``.  A matched profile that fails to produce a
+    valid reading uses ``Unsupported``.  Disconnected devices keep their
+    identity and ``last_updated_utc`` but expose no current percentage.
     """
 
     device_key: str
@@ -52,7 +70,8 @@ class UnifiedDeviceBattery:
     transport: BatteryTransport
     battery_percent: int | None
     confidence: BatteryConfidence
-    is_connected: bool
+    connection_state: BatteryConnectionState
+    status_reason: BatteryStatusReason
     last_updated_utc: datetime | None
     source_node_id: str
     device_kind: DeviceKind = DeviceKind.OTHER
@@ -60,6 +79,10 @@ class UnifiedDeviceBattery:
     note: str = ""
     primary_node_id: str = ""
     adapter_id: str = ""
+
+    @property
+    def is_connected(self) -> bool:
+        return self.connection_state is BatteryConnectionState.Connected
 
     @property
     def hub_id(self) -> str:

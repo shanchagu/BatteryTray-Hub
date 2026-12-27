@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+from pathlib import Path
 
 from ..models import DeviceObservation
 from .aggregator import BatteryAggregator, BatterySource
 from .ble import BleBatteryProvider
 from .bluetooth_hfp import BluetoothHfpBatteryProvider
+from .bridge import default_bridges_dir, load_external_bridges
 from .hid_24g import Hid24GBatteryProvider
 
 PROVIDER_ID = "unified"
@@ -30,12 +32,19 @@ def default_battery_sources(
     *,
     logger: logging.Logger | None = None,
     enable_ble: bool | None = None,
+    bridge_dir: Path | None = None,
 ) -> list[BatterySource]:
-    """HFP + 2.4G HID by default; BLE is an opt-in extra channel."""
+    """HFP + generic HID profiles; external bridges and BLE are optional."""
     sources: list[BatterySource] = [
         BluetoothHfpBatteryProvider(logger=logger),
         Hid24GBatteryProvider(logger=logger),
     ]
+    sources.extend(
+        load_external_bridges(
+            Path(bridge_dir) if bridge_dir is not None else default_bridges_dir(),
+            logger,
+        )
+    )
     if _ble_requested(enable_ble):
         if importlib.util.find_spec("bleak") is None:
             log = logger or logging.getLogger("BatteryTrayHub.battery")
@@ -60,7 +69,9 @@ class UnifiedBatteryProvider:
         # use also keeps the battery layer independent of the Hub adapter.
         from providers.base import ProviderInfo
 
-        return ProviderInfo(PROVIDER_ID, "自动设备电量（HFP / BLE / 2.4G HID）")
+        return ProviderInfo(
+            PROVIDER_ID, "自动设备电量（HFP / 外部 HID Profile / BLE / 桥接）"
+        )
 
     def __init__(
         self,
@@ -97,6 +108,7 @@ class UnifiedBatteryProvider:
                     online_only=(
                         record.is_connected and record.battery_percent is None
                     ),
+                    status_reason=record.status_reason.value,
                 )
             )
         return observations

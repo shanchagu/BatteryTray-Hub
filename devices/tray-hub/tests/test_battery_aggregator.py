@@ -9,16 +9,19 @@ from providers.base import ProviderInfo
 from tray_hub.battery.aggregator import BatteryAggregator
 from tray_hub.battery.models import (
     BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
     BatteryTransport,
     UnifiedDeviceBattery,
 )
 from tray_hub.battery.provider import UnifiedBatteryProvider
 from tray_hub.hub import DeviceHub
+from tray_hub.menu import device_menu_title, tooltip_text
 from tray_hub.models import DeviceKind, DeviceObservation, DeviceStatus
 from tray_hub.state import Config
 
 MAC = "1406A75CD72B"
-HID_KEY = "hid24g:1956:3031:USB\\VID_1956&PID_3031\\PORT1"
+HID_KEY = "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT1"
 
 
 def battery(
@@ -40,7 +43,20 @@ def battery(
         transport=transport,
         battery_percent=percent,
         confidence=confidence,
-        is_connected=connected,
+        connection_state=(
+            BatteryConnectionState.Connected
+            if connected
+            else BatteryConnectionState.Disconnected
+        ),
+        status_reason=(
+            BatteryStatusReason.Ok
+            if connected and percent is not None
+            else (
+                BatteryStatusReason.Unsupported
+                if connected
+                else BatteryStatusReason.Disconnected
+            )
+        ),
         last_updated_utc=updated or datetime(2026, 1, 1, tzinfo=timezone.utc),
         source_node_id=source,
         device_kind=kind,
@@ -144,7 +160,7 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(record.source_node_id, "hfp-node")
 
     def test_two_identical_receivers_are_not_merged(self):
-        other = "hid24g:1956:3031:USB\\VID_1956&PID_3031\\PORT2"
+        other = "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT2"
         source = FakeSource(
             "hid",
             BatteryTransport.Dongle24G,
@@ -206,6 +222,29 @@ class DedupTests(unittest.TestCase):
         offline = hub.get_device(f"battery:{HID_KEY}")
         self.assertEqual(offline.status, DeviceStatus.OFFLINE)
         self.assertIsNone(offline.percent)
+
+    def test_no_profile_renders_connected_without_battery_protocol(self):
+        record = replace(
+            battery(
+                HID_KEY,
+                BatteryTransport.Dongle24G,
+                None,
+                connected=True,
+                kind=DeviceKind.MOUSE,
+                name="No Profile Mouse",
+            ),
+            status_reason=BatteryStatusReason.NoProfile,
+            note="已连接（无电量协议）",
+        )
+        source = FakeSource("hid", BatteryTransport.Dongle24G, [record])
+        hub = DeviceHub([UnifiedBatteryProvider(aggregator=BatteryAggregator([source]))])
+        hub.poll_all(1000.0)
+        device = hub.get_device(f"battery:{HID_KEY}")
+        self.assertEqual(device.status, DeviceStatus.ONLINE)
+        self.assertIsNone(device.percent)
+        self.assertEqual(device.status_reason, "NoProfile")
+        self.assertIn("已连接（无电量协议）", device_menu_title(device))
+        self.assertIn("已连接（无电量协议）", tooltip_text(hub))
 
     def test_forced_refresh_reaches_every_source_once(self):
         first = FakeSource("a", BatteryTransport.BluetoothHfp)

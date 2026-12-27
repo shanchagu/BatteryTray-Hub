@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from ..models import DeviceKind
 from .models import (
     BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
     BatteryTransport,
     UnifiedDeviceBattery,
 )
@@ -447,7 +449,20 @@ class BluetoothHfpBatteryProvider:
             ),
             # Physical connection is independent of a usable HFP property.  A
             # connected headset without one is "online, percentage unknown".
-            is_connected=state.discovery.connected,
+            connection_state=(
+                BatteryConnectionState.Connected
+                if state.discovery.connected
+                else BatteryConnectionState.Disconnected
+            ),
+            status_reason=(
+                BatteryStatusReason.Ok
+                if has_reading
+                else (
+                    BatteryStatusReason.Unsupported
+                    if state.discovery.connected
+                    else BatteryStatusReason.Disconnected
+                )
+            ),
             last_updated_utc=state.last_updated_utc,
             source_node_id=source,
             device_kind=DeviceKind.HEADSET,
@@ -469,7 +484,8 @@ class BluetoothHfpBatteryProvider:
                     transport=BatteryTransport.BluetoothHfp,
                     battery_percent=None,
                     confidence=BatteryConfidence.Low,
-                    is_connected=False,
+                    connection_state=BatteryConnectionState.Disconnected,
+                    status_reason=BatteryStatusReason.Unsupported,
                     last_updated_utc=state.last_updated_utc,
                     source_node_id=state.source_node_id
                     or state.discovery.primary_node_id,

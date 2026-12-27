@@ -1,3 +1,3 @@
 """BatteryTray Hub: one tray icon for all supported battery-powered devices."""
 
-__version__ = "1.5.1"
+__version__ = "2.0.0"

@@ -1,34 +1,80 @@
-"""Unified 2.4G HID channel: multi-receiver isolation, delay and cleanup."""
+"""Generic HID engine driven only by external profiles; no vendor built-ins."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from tray_hub.battery.hid_24g import (
     ACCESS_DENIED_NOTE,
-    A4TechMouseHandler,
-    CompxKeyboardHandler,
     Hid24GBatteryProvider,
-    HidGroup,
     WindowsHidGroupResolver,
 )
+from tray_hub.battery.models import (
+    BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
+)
+from tray_hub.battery.profiles import ProfileStore
 from tray_hub.battery.windows_pnp import PnpNode
 
-A4_VID = 0x1956
-A4_PID = 0x3031
-A4_CMD_1 = b"\\\\?\\HID#VID_1956&PID_3031&MI_02#receiver-one"
-A4_IN_1 = b"\\\\?\\HID#VID_1956&PID_3031&MI_01&Col05#receiver-one"
-A4_CMD_2 = b"\\\\?\\HID#VID_1956&PID_3031&MI_02#receiver-two"
-A4_IN_2 = b"\\\\?\\HID#VID_1956&PID_3031&MI_01&Col05#receiver-two"
-COMPX_PATH = b"\\\\?\\HID#VID_3554&PID_FA09&MI_01&Col01#keyboard-ff02"
+VID = 0x1234
+PID_RECEIVER = 0x0001
+PID_FEATURE = 0x0002
 
-A4_74 = bytes.fromhex("06 56 4a 00 00 00 00 00")
-A4_55 = bytes.fromhex("06 56 37 01 00 00 00 00")
-COMPX_DESCRIPTOR = bytes.fromhex(
-    "06 02 ff 09 02 a1 01 85 13 09 02 15 00 26 ff 00 75 08 95 13 81 00 "
-    "09 02 15 00 26 ff 00 75 08 95 13 91 00 c0"
-)
-COMPX_BAT_91 = bytes.fromhex(
-    "13 4a 01 00 02 5b 01 00 00 00 00 00 00 00 00 00 00 00 00 bc"
-)
+CMD_1 = b"\\\\?\\HID#VID_1234&PID_0001&MI_02#receiver-one"
+IN_1 = b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col05#receiver-one"
+CMD_2 = b"\\\\?\\HID#VID_1234&PID_0001&MI_02#receiver-two"
+IN_2 = b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col05#receiver-two"
+FEATURE_PATH = b"\\\\?\\HID#VID_1234&PID_0002&MI_01#feature-node"
+
+FRAME_74 = bytes.fromhex("06 56 4A 00 00 00 00 00")
+FRAME_55 = bytes.fromhex("06 56 37 01 00 00 00 00")
+FRAME_OUT_OF_RANGE = bytes.fromhex("06 56 C8 00 00 00 00 00")
+
+RECEIVER_PROFILE = {
+    "id": "test-receiver",
+    "name": "Test 2.4G Mouse",
+    "kind": "mouse",
+    "vid": "0x1234",
+    "pid": "0x0001",
+    "usagePage": "0xFF01",
+    "usage": "0x0001",
+    "reportId": 0,
+    "reportType": "input",
+    "offset": 2,
+    "mask": 255,
+    "scale": 1,
+    "min": 0,
+    "max": 100,
+    "signature": "06 56",
+    "query": {
+        "usagePage": "0xFF02",
+        "usage": "0x0001",
+        "reportType": "feature",
+        "reportId": 0,
+        "data": "AA BB CC",
+    },
+}
+
+FEATURE_PROFILE = {
+    "id": "test-feature",
+    "name": "Test Feature Device",
+    "kind": "other",
+    "vid": "0x1234",
+    "pid": "0x0002",
+    "usagePage": "0xFF03",
+    "usage": "0x0001",
+    "reportId": 1,
+    "reportType": "feature",
+    "offset": 2,
+    "mask": 127,
+    "scale": 1,
+    "min": 0,
+    "max": 100,
+    "signature": "12 34",
+    "reportLength": 16,
+}
 
 
 def info(vid, pid, usage_page, usage, path):
@@ -38,14 +84,14 @@ def info(vid, pid, usage_page, usage, path):
         "usage_page": usage_page,
         "usage": usage,
         "path": path,
-        "product_string": "test",
+        "product_string": "Test HID",
     }
 
 
-def a4_entries(cmd, inp, *, boot_only=False):
-    entries = [info(A4_VID, A4_PID, 0xFF02, 1, cmd)]
+def receiver_entries(cmd, inp, *, boot_only=False):
+    entries = [info(VID, PID_RECEIVER, 0xFF02, 1, cmd)]
     if not boot_only:
-        entries.append(info(A4_VID, A4_PID, 0xFF01, 1, inp))
+        entries.append(info(VID, PID_RECEIVER, 0xFF01, 1, inp))
     return entries
 
 
@@ -64,14 +110,13 @@ class FakeDevice:
 
     def open_path(self, path):
         if path in self.backend.denied:
-            raise OSError(13, "Access is denied")
+            error = OSError(13, "Access is denied")
+            error.winerror = 5
+            raise error
         self.path = path
 
     def set_nonblocking(self, flag):
         pass
-
-    def get_report_descriptor(self):
-        return self.backend.descriptors.get(self.path, b"")
 
     def send_feature_report(self, data):
         raw = bytes(data)
@@ -90,6 +135,9 @@ class FakeDevice:
         )
         return len(raw)
 
+    def get_feature_report(self, report_num, max_length):
+        return self.backend.feature_reports.get((self.path, report_num), b"")
+
     def read(self, length):
         queue = self.backend.queues.get(self.path, [])
         return queue.pop(0) if queue else b""
@@ -103,7 +151,7 @@ class FakeBackend:
         self.entries = list(entries)
         self.feature_replies = dict(feature_replies or {})
         self.write_replies = dict(write_replies or {})
-        self.descriptors = {}
+        self.feature_reports = {}
         self.denied = set()
         self.queues = {}
         self.feature_sent = []
@@ -117,35 +165,71 @@ class FakeBackend:
         return FakeDevice(self)
 
 
-def provider(entries, groups, feature_replies=None, write_replies=None):
-    backend = FakeBackend(entries, feature_replies, write_replies)
-    return (
-        Hid24GBatteryProvider(
+class HidTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.profiles_dir = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_profile(self, name="profile.json", profile=None):
+        (self.profiles_dir / name).write_text(
+            json.dumps(profile if profile is not None else RECEIVER_PROFILE),
+            encoding="utf-8",
+        )
+
+    def make_provider(self, entries, groups, **kwargs):
+        backend = FakeBackend(entries, **kwargs)
+        provider = Hid24GBatteryProvider(
             backend=backend,
             group_resolver=FakeResolver(groups),
+            profiles_dir=self.profiles_dir,
             first_read_delay=2.0,
             fallback_interval=45.0,
             timeout=0.05,
-        ),
-        backend,
-    )
+        )
+        return provider, backend
 
 
-class TwoReceiverTests(unittest.TestCase):
-    def setUp(self):
-        self.entries = a4_entries(A4_CMD_1, A4_IN_1) + a4_entries(A4_CMD_2, A4_IN_2)
-        self.groups = {
-            str(A4_CMD_1): "USB\\VID_1956&PID_3031\\PORT1",
-            str(A4_IN_1): "USB\\VID_1956&PID_3031\\PORT1",
-            str(A4_CMD_2): "USB\\VID_1956&PID_3031\\PORT2",
-            str(A4_IN_2): "USB\\VID_1956&PID_3031\\PORT2",
+class NoProfileFallbackTests(HidTestCase):
+    def test_unknown_hid_is_still_connected_with_no_profile(self):
+        entries = receiver_entries(CMD_1, IN_1)
+        groups = {
+            str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+            str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
         }
-        self.provider, self.backend = provider(
+        provider, backend = self.make_provider(entries, groups)
+        records = provider.poll(1000.0)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertIs(record.connection_state, BatteryConnectionState.Connected)
+        self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
+        self.assertIsNone(record.battery_percent)
+        self.assertTrue(record.is_connected)
+        self.assertEqual(record.note, "已连接（无电量协议）")
+        self.assertEqual(record.display_name, "Test HID")
+        self.assertEqual(backend.feature_sent, [])
+        self.assertIsNone(provider.next_due(1000.0))
+
+
+class ProfileReadTests(HidTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write_profile()
+        self.entries = receiver_entries(CMD_1, IN_1) + receiver_entries(CMD_2, IN_2)
+        self.groups = {
+            str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+            str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
+            str(CMD_2): "USB\\VID_1234&PID_0001\\PORT2",
+            str(IN_2): "USB\\VID_1234&PID_0001\\PORT2",
+        }
+        self.provider, self.backend = self.make_provider(
             self.entries,
             self.groups,
             feature_replies={
-                A4_CMD_1: (A4_IN_1, [A4_74]),
-                A4_CMD_2: (A4_IN_2, [A4_55]),
+                CMD_1: (IN_1, [FRAME_74]),
+                CMD_2: (IN_2, [FRAME_55]),
             },
         )
 
@@ -154,6 +238,9 @@ class TwoReceiverTests(unittest.TestCase):
         self.assertEqual(len(waiting), 2)
         self.assertTrue(all(item.is_connected for item in waiting))
         self.assertTrue(all(item.battery_percent is None for item in waiting))
+        self.assertTrue(
+            all(item.status_reason is BatteryStatusReason.Unsupported for item in waiting)
+        )
         self.assertEqual(self.backend.feature_sent, [])
         self.assertEqual(self.provider.next_due(1000.0), 1002.0)
 
@@ -165,27 +252,35 @@ class TwoReceiverTests(unittest.TestCase):
         self.assertEqual(
             {item.device_key for item in records},
             {
-                "hid24g:1956:3031:USB\\VID_1956&PID_3031\\PORT1",
-                "hid24g:1956:3031:USB\\VID_1956&PID_3031\\PORT2",
+                "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT1",
+                "hid24g:1234:0001:USB\\VID_1234&PID_0001\\PORT2",
             },
         )
         self.assertEqual(sorted(item.battery_percent for item in records), [55, 74])
-        self.assertTrue(all(item.is_connected for item in records))
-        self.assertTrue(all(item.source_node_id.startswith("\\\\?\\HID#") for item in records))
-        # Both handles of both receivers were released.
+        self.assertTrue(
+            all(item.status_reason is BatteryStatusReason.Ok for item in records)
+        )
+        self.assertTrue(
+            all(item.confidence is BatteryConfidence.High for item in records)
+        )
+        self.assertEqual(len(self.backend.feature_sent), 2)
+        self.assertTrue(
+            all(raw == bytes.fromhex("AA BB CC") for _, raw in self.backend.feature_sent)
+        )
         self.assertEqual(self.backend.closed, 4)
         self.assertEqual(self.provider.next_due(1002.0), 1047.0)
 
     def test_removing_one_receiver_clears_it_and_keeps_the_other(self):
         self.provider.poll(1000.0)
         self.provider.poll(1002.0)
-        self.backend.entries = a4_entries(A4_CMD_2, A4_IN_2)
+        self.backend.entries = receiver_entries(CMD_2, IN_2)
         records = self.provider.poll(1047.0)
-        by_name = {item.device_key.rsplit("\\", 1)[-1]: item for item in records}
-        removed = by_name["PORT1"]
-        kept = by_name["PORT2"]
+        by_port = {item.device_key.rsplit("\\", 1)[-1]: item for item in records}
+        removed = by_port["PORT1"]
+        kept = by_port["PORT2"]
         self.assertFalse(removed.is_connected)
         self.assertIsNone(removed.battery_percent)
+        self.assertIs(removed.status_reason, BatteryStatusReason.Disconnected)
         self.assertIsNotNone(removed.last_updated_utc)
         self.assertIn("移除", removed.note)
         self.assertTrue(kept.is_connected)
@@ -195,83 +290,117 @@ class TwoReceiverTests(unittest.TestCase):
     def test_replugging_same_receiver_waits_for_firmware_again(self):
         self.provider.poll(1000.0)
         self.provider.poll(1002.0)
-        removed = a4_entries(A4_CMD_1, A4_IN_1)
-        self.backend.entries = a4_entries(A4_CMD_2, A4_IN_2)
+        self.backend.entries = receiver_entries(CMD_2, IN_2)
         self.provider.poll(1047.0)
-        self.backend.entries = removed + a4_entries(A4_CMD_2, A4_IN_2)
+        self.backend.entries = receiver_entries(CMD_1, IN_1) + receiver_entries(CMD_2, IN_2)
         waiting = self.provider.poll(1047.5)
         replugged = next(item for item in waiting if item.device_key.endswith("PORT1"))
         self.assertTrue(replugged.is_connected)
         self.assertIsNone(replugged.battery_percent)
+        self.assertIs(replugged.status_reason, BatteryStatusReason.Unsupported)
         self.assertIn("等待首次读取", replugged.note)
         self.assertEqual(self.provider.next_due(1047.5), 1049.5)
-        self.backend.feature_sent.clear()
-        self.provider.poll(1049.499)
-        self.assertEqual(self.backend.feature_sent, [])
 
-    def test_access_denied_logs_and_keeps_only_online_state(self):
+    def test_access_denied_is_unsupported_not_a_disconnect(self):
         self.provider.poll(1000.0)
-        self.backend.denied.add(A4_CMD_2)
+        self.backend.denied.add(CMD_2)
         records = self.provider.poll(1002.0)
         denied = next(item for item in records if item.device_key.endswith("PORT2"))
         self.assertTrue(denied.is_connected)
         self.assertIsNone(denied.battery_percent)
-        self.assertEqual(denied.confidence.value, "low")
-        self.assertIn("ERROR_ACCESS_DENIED", denied.note)
-        self.assertEqual(denied.note, ACCESS_DENIED_NOTE)
-        self.assertTrue(self.provider.next_due(1002.0) > 1002.0)
+        self.assertIs(denied.status_reason, BatteryStatusReason.Unsupported)
+        self.assertIn(ACCESS_DENIED_NOTE, denied.note)
 
-    def test_boot_only_receiver_is_not_matched(self):
-        entry = info(A4_VID, A4_PID, 1, 6, A4_CMD_1)
-        group = HidGroup("G1", A4_VID, A4_PID, (entry,))
-        self.assertFalse(A4TechMouseHandler().match(group))
+    def test_out_of_range_report_is_unsupported_not_a_wrong_percentage(self):
+        self.provider.poll(1000.0)
+        self.backend.feature_replies[CMD_1] = (IN_1, [FRAME_OUT_OF_RANGE])
+        records = self.provider.poll(1002.0)
+        first = next(item for item in records if item.device_key.endswith("PORT1"))
+        self.assertTrue(first.is_connected)
+        self.assertIsNone(first.battery_percent)
+        self.assertIs(first.status_reason, BatteryStatusReason.Unsupported)
+        self.assertIn("合法区间", first.note)
 
-
-class HandlerProtocolTests(unittest.TestCase):
-    def test_a4tech_handler_parses_receiver_notification(self):
-        backend = FakeBackend(
-            a4_entries(A4_CMD_1, A4_IN_1),
-            feature_replies={A4_CMD_1: (A4_IN_1, [A4_55])},
+    def test_manual_refresh_reloads_profiles_without_restarting(self):
+        self.profiles_dir.joinpath("profile.json").unlink()
+        provider, backend = self.make_provider(
+            receiver_entries(CMD_1, IN_1),
+            {
+                str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+                str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
+            },
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
         )
-        group = HidGroup("G1", A4_VID, A4_PID, tuple(backend.entries))
-        reading = A4TechMouseHandler().read(group, backend, 0.05)
-        self.assertEqual(reading.percent, 55)
-        self.assertTrue(reading.charging)
-        self.assertEqual(reading.source_node_id, A4_CMD_1.decode("ascii"))
+        first = provider.poll(1000.0)[0]
+        self.assertIs(first.status_reason, BatteryStatusReason.NoProfile)
+        self.write_profile()
+        refreshed = provider.poll(1000.0, force=True)[0]
+        self.assertTrue(refreshed.is_connected)
+        self.assertEqual(refreshed.battery_percent, 74)
+        self.assertIs(refreshed.status_reason, BatteryStatusReason.Ok)
 
-    def test_compx_handler_verifies_descriptor_and_parses_by_reply(self):
-        entries = [info(0x3554, 0xFA09, 0xFF02, 2, COMPX_PATH)]
-        backend = FakeBackend(entries, write_replies={COMPX_PATH: [COMPX_BAT_91]})
-        backend.descriptors[COMPX_PATH] = COMPX_DESCRIPTOR
-        group = HidGroup("G2", 0x3554, 0xFA09, tuple(entries))
-        handler = CompxKeyboardHandler()
-        reading = handler.read(group, backend, 0.05)
-        self.assertEqual(reading.percent, 91)
-        self.assertIsNone(reading.charging)
-        self.assertEqual(reading.name, handler.default_name)
+    def test_invalid_profile_file_isolated_and_device_falls_back(self):
+        self.profiles_dir.joinpath("profile.json").unlink()
+        (self.profiles_dir / "broken.json").write_text("{bad", encoding="utf-8")
+        provider, _ = self.make_provider(
+            receiver_entries(CMD_1, IN_1),
+            {
+                str(CMD_1): "USB\\VID_1234&PID_0001\\PORT1",
+                str(IN_1): "USB\\VID_1234&PID_0001\\PORT1",
+            },
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
+        self.assertIn("broken.json", provider.profile_store.errors)
+
+    def test_feature_report_rule_reads_offset_mask_and_range(self):
+        feature_profile_dir = Path(self.temp.name) / "feature"
+        feature_profile_dir.mkdir()
+        (feature_profile_dir / "feature.json").write_text(
+            json.dumps(FEATURE_PROFILE), encoding="utf-8"
+        )
+        entries = [info(VID, PID_FEATURE, 0xFF03, 1, FEATURE_PATH)]
+        backend = FakeBackend(entries)
+        backend.feature_reports[(FEATURE_PATH, 1)] = bytes(
+            [0x12, 0x34, 0x50, 0x00] + [0] * 12
+        )
+        provider = Hid24GBatteryProvider(
+            backend=backend,
+            group_resolver=FakeResolver(
+                {str(FEATURE_PATH): "USB\\VID_1234&PID_0002\\FEATURE1"}
+            ),
+            profiles_dir=feature_profile_dir,
+            first_read_delay=2.0,
+            timeout=0.05,
+        )
+        provider.poll(1000.0)
+        record = provider.poll(1002.0)[0]
+        self.assertEqual(record.battery_percent, 80)
+        self.assertIs(record.status_reason, BatteryStatusReason.Ok)
+        self.assertIs(record.device_kind.value, "other")
         self.assertEqual(backend.closed, 1)
 
-        backend.descriptors[COMPX_PATH] = b""
-        rejected = handler.read(group, backend, 0.05)
-        self.assertIsNone(rejected.percent)
-        self.assertIn("格式", rejected.note)
+    def test_profile_store_is_loaded_at_startup(self):
+        store = ProfileStore(self.profiles_dir)
+        store.load()
+        self.assertEqual([profile.id for profile in store.profiles], ["test-receiver"])
 
 
 class PnpGroupingTests(unittest.TestCase):
     def test_interface_children_share_composite_usb_instance(self):
         parent = (
-            "USB\\VID_1956&PID_3031&MI_02\\7&AAA&0&0002",
-            "USB\\VID_1956&PID_3031\\6&USB_PORT_1&0&2",
+            "USB\\VID_1234&PID_0001&MI_02\\7&AAA&0&0002",
+            "USB\\VID_1234&PID_0001\\6&USB_PORT_1&0&2",
             "USB\\ROOT_HUB30\\5&ROOT&0&0",
         )
         nodes = [
             PnpNode(
-                "HID\\VID_1956&PID_3031&MI_02\\8&CMD",
+                "HID\\VID_1234&PID_0001&MI_02\\8&CMD",
                 container_id="container-1",
                 parent_chain=parent,
             ),
             PnpNode(
-                "HID\\VID_1956&PID_3031&MI_01&COL05\\8&INPUT",
+                "HID\\VID_1234&PID_0001&MI_01&COL05\\8&INPUT",
                 container_id="container-1",
                 parent_chain=parent,
             ),
@@ -279,12 +408,12 @@ class PnpGroupingTests(unittest.TestCase):
         resolver = WindowsHidGroupResolver(enumerator=lambda: nodes)
         result = resolver.resolve(
             [
-                {"path": b"\\\\?\\HID#VID_1956&PID_3031&MI_02#8&CMD#{guid}"},
-                {"path": b"\\\\?\\HID#VID_1956&PID_3031&MI_01&Col05#8&INPUT#{guid}"},
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_02#8&CMD#{guid}"},
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col05#8&INPUT#{guid}"},
             ]
         )
         self.assertEqual(len(set(result.values())), 1)
-        self.assertEqual(next(iter(result.values())), "USB\\VID_1956&PID_3031\\6&USB_PORT_1&0&2")
+        self.assertEqual(next(iter(result.values())), "USB\\VID_1234&PID_0001\\6&USB_PORT_1&0&2")
 
 
 if __name__ == "__main__":

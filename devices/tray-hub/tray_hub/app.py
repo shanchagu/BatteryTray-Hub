@@ -744,13 +744,13 @@ def run_selftest() -> int:
             # JSON round-trip of persisted alert state.
             (root / "state.json").write_text(
                 json.dumps(
-                    {"alerts": {"mouse:a4tech-1956": {"notified_15": True, "notified_10": False}}}
+                    {"alerts": {"mouse:example": {"notified_15": True, "notified_10": False}}}
                 ),
                 encoding="utf-8",
             )
             loaded = load_persisted(root / "state.json")
-            assert loaded.alerts["mouse:a4tech-1956"].notified_15 is True
-            assert loaded.alerts["mouse:a4tech-1956"].notified_10 is False
+            assert loaded.alerts["mouse:example"].notified_15 is True
+            assert loaded.alerts["mouse:example"].notified_10 is False
             save_persisted(root / "state2.json", loaded)
             assert load_persisted(root / "state2.json") == loaded
         finally:

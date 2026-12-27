@@ -26,4 +26,11 @@ if ($LASTEXITCODE -ne 0) { throw 'asset generation failed' }
     (Join-Path $root 'battery_tray_hub.py')
 if ($LASTEXITCODE -ne 0) { throw 'pyinstaller failed' }
 
-Write-Host "Built: $(Join-Path $root 'dist\BatteryTrayHub\BatteryTrayHub.exe')"
+$dist = Join-Path $root 'dist\BatteryTrayHub'
+foreach ($name in 'profiles', 'bridges') {
+    $target = Join-Path $dist $name
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root "$name\README.md") -Destination (Join-Path $target 'README.md') -Force
+}
+
+Write-Host "Built: $(Join-Path $dist 'BatteryTrayHub.exe')"

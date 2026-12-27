@@ -1,37 +1,37 @@
-"""Auto-discovered 2.4G receiver batteries over vendor HID protocols.
+"""Generic HID discovery/read engine for external 2.4G battery profiles.
 
-Windows exposes many HID interfaces per receiver and no standard battery
-property.  The provider enumerates every HID collection, groups collections by
-the physical PnP container / USB instance path, and runs the built-in protocol
-handlers against that whole group.  Identical receivers on different ports are
-therefore distinct, while the command and input collections of one receiver
-are paired correctly.
+No vendor VID/PID, report layout or byte offset is defined in this module.
+Profiles come from the external ``profiles/`` directory and describe the HID
+usage, report id/type, query bytes, byte offset/mask/scale and valid range.
+Devices without a matching profile are still discovered and reported as
+Connected with no percentage (StatusReason=NoProfile); a profile that fails to
+produce a valid reading is Connected with StatusReason=Unsupported.
 
-All handles are short-lived: one query opens, reads, and closes its handles in
-a ``finally`` block.  Removing a receiver only drops its state and closes any
-in-flight handles; nothing is kept open between polls.
+The engine only owns transport, grouping, hot-plug state, scheduling, bounded
+reads and handle cleanup.  Every HID handle is short-lived and closed in a
+``finally`` block.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Protocol
 
 import hid
 
 from ..models import DeviceKind
-from .flydigi import (
-    FlydigiServiceBusy,
-    FlydigiServiceDevice,
-    FlydigiServiceError,
-    FlydigiServiceReader,
-    FlydigiServiceUnavailable,
+from .models import (
+    BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
+    BatteryTransport,
+    UnifiedDeviceBattery,
 )
-from .models import BatteryConfidence, BatteryTransport, UnifiedDeviceBattery
+from .profiles import BatteryProfile, ProfileStore, default_profiles_dir
 from .windows_pnp import (
     PnpNode,
     enumerate_present_pnp,
@@ -41,9 +41,11 @@ from .windows_pnp import (
 PROVIDER_ID = "hid-24g"
 FALLBACK_INTERVAL_SECONDS = 45.0
 FIRST_READ_DELAY_SECONDS = 2.0
-WAITING_NOTE = "已发现，等待首次读取"
-REMOVED_NOTE = "接收器已移除"
-ACCESS_DENIED_NOTE = "ERROR_ACCESS_DENIED：HID 句柄被占用，仅保留在线状态"
+WAITING_NOTE = "已匹配 Profile，等待首次读取"
+NO_PROFILE_NOTE = "已连接（无电量协议）"
+REMOVED_NOTE = "HID 设备已移除"
+ACCESS_DENIED_NOTE = "ERROR_ACCESS_DENIED：无法访问 HID 设备"
+READ_FAILED_NOTE = "已连接（无电量协议；读取失败）"
 
 
 def _path_text(path: bytes | str) -> str:
@@ -78,23 +80,14 @@ def _is_access_denied(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) == 5 or getattr(exc, "errno", None) == 13
 
 
-def _access_note(exc: OSError) -> str:
-    if _is_access_denied(exc):
-        return ACCESS_DENIED_NOTE
-    return f"HID 设备访问失败：{exc}"
-
-
-class HidApiBackend(Protocol):
-    def enumerate_devices(self) -> list[dict]:
-        ...
-
-    def open_device(self) -> object:
-        ...
+def _find_usage(entries: tuple[dict, ...], page: int, usage: int) -> dict | None:
+    for entry in entries:
+        if entry.get("usage_page") == page and entry.get("usage") == usage:
+            return entry
+    return None
 
 
 class WindowsHidApi:
-    """Small injectable seam around hidapi for tests and fault isolation."""
-
     def enumerate_devices(self) -> list[dict]:
         try:
             return list(hid.enumerate())
@@ -147,467 +140,175 @@ class HidGroup:
 class HidReading:
     percent: int | None
     charging: bool | None
-    present: bool
+    connected: bool
     note: str = ""
     source_node_id: str = ""
     name: str = ""
-    access_denied: bool = False
-    online_only: bool = False
-    confidence: BatteryConfidence | None = None
+    status_reason: BatteryStatusReason = BatteryStatusReason.Ok
+    confidence: BatteryConfidence = BatteryConfidence.High
 
 
-class HidProtocolHandler(Protocol):
-    id: str
-    vendor_id: int
-    product_ids: tuple[int, ...]
-    kind: DeviceKind
-    default_name: str
+class _ProfileHidReader:
+    """Execute one profile's read-only query/report contract."""
 
-    def match(self, group: HidGroup) -> bool:
-        ...
-
-    def source_path(self, group: HidGroup) -> str:
-        ...
-
-    def read(self, group: HidGroup, backend: WindowsHidApi, timeout: float) -> HidReading:
-        ...
-
-
-def _find_usage(entries: tuple[dict, ...], page: int, usage: int) -> dict | None:
-    for entry in entries:
-        if entry.get("usage_page") == page and entry.get("usage") == usage:
-            return entry
-    return None
-
-
-# ----- A4Tech / Bloody 1956:3031 receiver and 1956:3065 wired mouse -----
-A4TECH_STATUS_QUERY = bytes([0x00, 0x80, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80])
-A4TECH_CMD_PAGE = 0xFF02
-A4TECH_IN_PAGE = 0xFF01
-A4TECH_USAGE = 0x0001
-A4TECH_RECEIVER_PID = 0x3031
-A4TECH_WIRED_PID = 0x3065
-A4TECH_WIRED_NOTE = "USB 有线连接中（充电中）"
-A4TECH_NO_ELECTRICITY_NOTE = "鼠标休眠或未接入接收器"
-
-
-def _parse_a4tech_notification(raw: bytes) -> tuple[int | None, bool | None, str] | None:
-    if len(raw) < 4 or raw[0] != 0x06:
-        return None
-    if raw[1] == 0x56:
-        percent = raw[2] if raw[2] <= 100 else None
-        return (
-            percent,
-            bool(raw[3]) if percent is not None else None,
-            "" if percent is not None else A4TECH_NO_ELECTRICITY_NOTE,
-        )
-    if raw[1] == 0x58:
-        return (None, False, "dock")
-    if raw[1] == 0x55:
-        return (None, None, "keepalive")
-    return None
-
-
-class A4TechMouseHandler:
-    id = "a4tech-mouse"
-    vendor_id = 0x1956
-    product_ids = (A4TECH_RECEIVER_PID, A4TECH_WIRED_PID)
-    kind = DeviceKind.MOUSE
-    default_name = "双飞燕无线鼠标"
-
-    def _channels(self, group: HidGroup) -> tuple[dict | None, dict | None]:
-        return (
-            _find_usage(group.entries, A4TECH_CMD_PAGE, A4TECH_USAGE),
-            _find_usage(group.entries, A4TECH_IN_PAGE, A4TECH_USAGE),
-        )
-
-    def match(self, group: HidGroup) -> bool:
-        if group.vendor_id != self.vendor_id or group.product_id not in self.product_ids:
-            return False
-        command, input_report = self._channels(group)
-        if group.product_id == A4TECH_RECEIVER_PID:
-            # Boot/keyboard-only collections must never match.
-            return command is not None and input_report is not None
-        # The wired node may lack the vendor collection; it still represents a
-        # real, currently attached mouse and can be shown as charging / online.
-        return True
-
-    def source_path(self, group: HidGroup) -> str:
-        command, input_report = self._channels(group)
-        chosen = command or input_report
-        if chosen is None and group.entries:
-            chosen = group.entries[0]
-        return _path_text(chosen.get("path", "")) if chosen else ""
-
-    def read(self, group: HidGroup, backend: WindowsHidApi, timeout: float) -> HidReading:
-        source = self.source_path(group)
-        command, input_report = self._channels(group)
-        if command is None or input_report is None:
-            if group.product_id == A4TECH_WIRED_PID:
-                return HidReading(
-                    None, True, True, A4TECH_WIRED_NOTE, source, online_only=True
+    def read(
+        self,
+        group: HidGroup,
+        profile: BatteryProfile,
+        backend: WindowsHidApi,
+        timeout: float,
+    ) -> HidReading:
+        target = _find_usage(group.entries, profile.usage_page, profile.usage)
+        if target is None:
+            return self._unsupported(
+                "", "Profile 指定的目标 Usage 不存在于当前 HID 设备"
+            )
+        source = _path_text(target.get("path", ""))
+        target_path = _path_key(target["path"])
+        query = profile.query
+        query_info = None
+        if query is not None:
+            query_info = _find_usage(group.entries, query.usage_page, query.usage)
+            if query_info is None:
+                return self._unsupported(
+                    source, "Profile 指定的 query Usage 不存在于当前 HID 设备"
                 )
-            return HidReading(None, None, True, "接收器接口不完整", source)
-        cmd_path = _path_key(command["path"])
-        in_path = _path_key(input_report["path"])
-        cmd = inp = None
+
+        target_dev = None
+        query_dev = None
         try:
-            cmd = backend.open_device()
-            cmd.open_path(cmd_path)
-            inp = backend.open_device()
-            inp.open_path(in_path)
-            cmd.set_nonblocking(True)
-            inp.set_nonblocking(True)
-            _flush(inp, 8)
-            _flush(cmd, 64)
-            cmd.send_feature_report(A4TECH_STATUS_QUERY)
-            fallback = HidReading(None, None, True, "等待电量上报超时", source)
-            deadline = time.monotonic() + timeout
+            target_dev = backend.open_device()
+            target_dev.open_path(target_path)  # type: ignore[attr-defined]
+            target_dev.set_nonblocking(True)  # type: ignore[attr-defined]
+            _flush(target_dev, 64)
+            if profile.report_type == "input":
+                _flush(target_dev, 8)
+
+            if query is not None and query_info is not None:
+                query_path = _path_key(query_info["path"])
+                if query_path == target_path:
+                    query_dev = target_dev
+                else:
+                    query_dev = backend.open_device()
+                    query_dev.open_path(query_path)  # type: ignore[attr-defined]
+                    query_dev.set_nonblocking(True)  # type: ignore[attr-defined]
+                    _flush(query_dev, 64)
+                if query.report_type == "feature":
+                    query_dev.send_feature_report(query.data)  # type: ignore[attr-defined]
+                else:
+                    written = query_dev.write(query.data)  # type: ignore[attr-defined]
+                    if not isinstance(written, int) or written < len(query.data):
+                        return self._unsupported(
+                            source,
+                            f"query 写入长度不足（{written!r}/{len(query.data)}）",
+                        )
+
+            if profile.report_type == "feature":
+                raw = bytes(
+                    target_dev.get_feature_report(  # type: ignore[attr-defined]
+                        profile.report_id, profile.report_length
+                    )
+                )
+                value = self._extract(raw, profile)
+                if value is None:
+                    return self._unsupported(
+                        source,
+                        "Feature Report 未匹配签名字节，或电量不在合法区间",
+                    )
+                return HidReading(
+                    value,
+                    None,
+                    True,
+                    "",
+                    source,
+                    name=profile.name,
+                    status_reason=BatteryStatusReason.Ok,
+                    confidence=BatteryConfidence.High,
+                )
+
+            deadline = time.monotonic() + max(0.01, float(timeout))
+            last_invalid = False
             while time.monotonic() < deadline:
-                raw = inp.read(8)
+                raw = bytes(target_dev.read(64))  # type: ignore[attr-defined]
                 if not raw:
                     time.sleep(0.01)
                     continue
-                parsed = _parse_a4tech_notification(bytes(raw))
-                if parsed is None:
-                    continue
-                percent, charging, note = parsed
-                if percent is not None:
-                    return HidReading(percent, charging, True, "", source)
-                if note == "dock":
-                    fallback = HidReading(
-                        None, False, True, "仅收到底座状态，尚无电量数据", source
+                value = self._extract(raw, profile)
+                if value is not None:
+                    return HidReading(
+                        value,
+                        None,
+                        True,
+                        "",
+                        source,
+                        name=profile.name,
+                        status_reason=BatteryStatusReason.Ok,
+                        confidence=BatteryConfidence.High,
                     )
-                elif note == "keepalive":
-                    fallback = HidReading(None, None, True, "等待电量上报超时", source)
-                elif note:
-                    fallback = HidReading(None, None, True, note, source)
-            return fallback
-        except OSError as exc:
-            return HidReading(
-                None,
-                True if group.product_id == A4TECH_WIRED_PID else None,
-                True,
-                _access_note(exc),
-                source,
-                access_denied=_is_access_denied(exc),
-                online_only=_is_access_denied(exc),
+                if profile.signature and raw.startswith(profile.signature):
+                    last_invalid = True
+            reason = (
+                "Input Report 电量不在 profile 合法区间"
+                if last_invalid
+                else "等待匹配的 Input Report 超时"
             )
-        finally:
-            _close(cmd)
-            _close(inp)
-
-
-# ----- Compx 3554:FA09 2.4G keyboard -----
-COMPX_REPORT_ID = 0x13
-COMPX_REPORT_BYTES = 20
-COMPX_CMD_PAGE = 0xFF02
-COMPX_USAGE = 0x0002
-COMPX_PID = 0xFA09
-COMPX_NAME = "凌豹 2.4G 无线键盘（3554:FA09）"
-COMPX_NO_DEVICE_NOTE = "键盘休眠或未响应，按任意键唤醒后会更新"
-COMPX_INCOMPLETE_NOTE = "接收器接口不完整"
-COMPX_DESCRIPTOR_NOTE = "接收器报告格式不匹配"
-COMPX_SEND_NOTE = "电量查询发送失败"
-
-
-def compx_build_query() -> bytes:
-    frame = bytearray(COMPX_REPORT_BYTES)
-    frame[0] = COMPX_REPORT_ID
-    frame[1] = 0x4A
-    frame[2] = 0x01
-    frame[19] = sum(frame[:19]) & 0xFF
-    return bytes(frame)
-
-
-def compx_supports_by_layout(descriptor: bytes) -> bool:
-    if not descriptor:
-        return False
-    return (
-        bytes([0x85, COMPX_REPORT_ID]) in descriptor
-        and bytes([0x95, 0x13]) in descriptor
-        and bytes([0x81, 0x00]) in descriptor
-        and bytes([0x91, 0x00]) in descriptor
-    )
-
-
-def _parse_compx_reply(raw: bytes) -> tuple[int | None, str] | None:
-    data = bytes(raw)
-    if len(data) == COMPX_REPORT_BYTES and data[0] == COMPX_REPORT_ID:
-        frame = data
-    elif len(data) == COMPX_REPORT_BYTES - 1:
-        frame = bytes([COMPX_REPORT_ID]) + data
-    else:
-        return None
-    if (
-        frame[0] != COMPX_REPORT_ID
-        or frame[1] != 0x4A
-        or frame[2] != 0x01
-        or frame[3] != 0x00
-    ):
-        return None
-    if frame == compx_build_query():
-        return None
-    if (sum(frame[:19]) & 0xFF) != frame[19]:
-        return None
-    level = frame[5]
-    if level == 0:
-        return (None, COMPX_NO_DEVICE_NOTE)
-    if not 1 <= level <= 100:
-        return None
-    return (level, "")
-
-
-class CompxKeyboardHandler:
-    id = "compx-keyboard"
-    vendor_id = 0x3554
-    product_ids = (COMPX_PID,)
-    kind = DeviceKind.KEYBOARD
-    default_name = COMPX_NAME
-
-    def _channel(self, group: HidGroup) -> dict | None:
-        return _find_usage(group.entries, COMPX_CMD_PAGE, COMPX_USAGE)
-
-    def match(self, group: HidGroup) -> bool:
-        return (
-            group.vendor_id == self.vendor_id
-            and group.product_id in self.product_ids
-            and self._channel(group) is not None
-        )
-
-    def source_path(self, group: HidGroup) -> str:
-        channel = self._channel(group)
-        if channel is None and group.entries:
-            channel = group.entries[0]
-        return _path_text(channel.get("path", "")) if channel else ""
-
-    def read(self, group: HidGroup, backend: WindowsHidApi, timeout: float) -> HidReading:
-        source = self.source_path(group)
-        channel = self._channel(group)
-        if channel is None:
-            return HidReading(None, None, True, COMPX_INCOMPLETE_NOTE, source)
-        path = _path_key(channel["path"])
-        dev = None
-        try:
-            dev = backend.open_device()
-            dev.open_path(path)
-            try:
-                descriptor = bytes(dev.get_report_descriptor())  # type: ignore[attr-defined]
-            except (OSError, AttributeError):
-                descriptor = b""
-            if not compx_supports_by_layout(descriptor):
-                return HidReading(None, None, True, COMPX_DESCRIPTOR_NOTE, source)
-            dev.set_nonblocking(True)  # type: ignore[attr-defined]
-            _flush(dev, 64)
-            query = compx_build_query()
-            written = dev.write(query)  # type: ignore[attr-defined]
-            if not isinstance(written, int) or written < len(query):
-                return HidReading(None, None, True, COMPX_SEND_NOTE, source)
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                raw = dev.read(64)  # type: ignore[attr-defined]
-                if raw:
-                    parsed = _parse_compx_reply(bytes(raw))
-                    if parsed is not None:
-                        percent, note = parsed
-                        return HidReading(
-                            percent, None, True, note, source, name=COMPX_NAME
-                        )
-                else:
-                    time.sleep(0.01)
-            return HidReading(None, None, True, COMPX_NO_DEVICE_NOTE, source)
+            return self._unsupported(source, reason)
         except OSError as exc:
-            return HidReading(
-                None,
-                None,
-                True,
-                _access_note(exc),
-                source,
-                access_denied=_is_access_denied(exc),
-                online_only=_is_access_denied(exc),
-            )
+            if _is_access_denied(exc):
+                return self._unsupported(source, ACCESS_DENIED_NOTE, exc)
+            return self._unsupported(source, f"设备访问失败：{exc}", exc)
         finally:
-            _close(dev)
-
-
-class FlydigiXInputHandler:
-    """Flydigi pads that clone an Xbox 360 controller in 2.4G XInput mode.
-
-    The HID collection itself is read-only standard gamepad input.  Battery
-    data is sourced from Flydigi Space Station's local service when installed;
-    without that service the pad is still reported online with an unknown
-    percentage instead of disappearing from the Hub.
-    """
-
-    id = "flydigi-xinput"
-    vendor_id = 0x045E
-    product_ids = (0x028E,)
-    kind = DeviceKind.GAMEPAD
-    default_name = "飞智 Xbox 模式手柄"
-
-    def __init__(self, service_reader: FlydigiServiceReader | None = None) -> None:
-        self.service_reader = service_reader or FlydigiServiceReader()
+            if query_dev is not None and query_dev is not target_dev:
+                _close(query_dev)
+            _close(target_dev)
 
     @staticmethod
-    def _product_string(group: HidGroup) -> str:
-        for entry in group.entries:
-            value = str(entry.get("product_string") or "").strip()
-            if value:
-                return value
-        return ""
-
-    @staticmethod
-    def _clean_name(raw: str) -> str:
-        raw = raw.strip()
-        if raw.casefold().startswith("controller (") and raw.endswith(")"):
-            raw = raw[len("controller (") : -1].strip()
-        return raw
-
-    @classmethod
-    def _display_name(cls, group: HidGroup) -> str:
-        return cls._clean_name(cls._product_string(group)) or cls.default_name
-
-    @classmethod
-    def match(cls, group: HidGroup) -> bool:
-        if group.vendor_id != cls.vendor_id or group.product_id not in cls.product_ids:
-            return False
-        identity = " ".join(
-            [cls._product_string(group).casefold(), group.group_id.casefold()]
-        )
-        return "flydigi" in identity or "direwolf" in identity
-
-    def source_path(self, group: HidGroup) -> str:
-        if not group.entries:
-            return ""
-        return _path_text(group.entries[0].get("path", ""))
-
-    @staticmethod
-    def _normalize(value: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", value.casefold())
-
-    def _select_device(
-        self, group: HidGroup, devices: list[FlydigiServiceDevice]
-    ) -> FlydigiServiceDevice | None:
-        candidates = [
-            device
-            for device in devices
-            if device.is_connected and device.category in (0, 1)
-        ]
-        if not candidates:
-            return None
-        wanted = self._normalize(self._display_name(group))
-        for device in candidates:
-            advertised = self._normalize(device.product_name)
-            if advertised and (
-                advertised == wanted
-                or advertised in wanted
-                or wanted in advertised
-            ):
-                return device
-        same_ids = [
-            device
-            for device in candidates
-            if device.vendor_id == self.vendor_id
-            and device.product_id in self.product_ids
-        ]
-        if len(same_ids) == 1:
-            return same_ids[0]
-        if len(candidates) == 1:
-            return candidates[0]
-        return None
-
-    def _online_only(
-        self, source: str, name: str, note: str
+    def _unsupported(
+        source: str, reason: str, exc: OSError | None = None
     ) -> HidReading:
         return HidReading(
             None,
             None,
             True,
-            note,
+            f"{READ_FAILED_NOTE}：{reason}",
             source,
-            name=name,
-            online_only=True,
+            status_reason=BatteryStatusReason.Unsupported,
             confidence=BatteryConfidence.Low,
         )
 
-    def read(self, group: HidGroup, backend: WindowsHidApi, timeout: float) -> HidReading:
-        source = self.source_path(group)
-        name = self._display_name(group)
-        try:
-            devices = self.service_reader.connected_devices(
-                timeout=max(0.5, min(float(timeout), 3.0))
-            )
-        except FlydigiServiceBusy as exc:
-            return self._online_only(
-                source,
-                name,
-                f"飞智手柄已连接；{exc}。请退出飞智空间站 App 后重试电量读取",
-            )
-        except FlydigiServiceUnavailable as exc:
-            return self._online_only(
-                source,
-                name,
-                "飞智手柄已连接；未检测到飞智空间站后台服务，电量不可用"
-                "（安装并运行飞智空间站后可读取）",
-            )
-        except (FlydigiServiceError, OSError) as exc:
-            return self._online_only(
-                source, name, f"飞智手柄已连接；读取飞智空间站失败：{exc}"
-            )
-        device = self._select_device(group, devices)
-        if device is None:
-            return self._online_only(
-                source,
-                name,
-                "飞智手柄已连接；飞智空间站未报告匹配的已连接设备，电量不可用",
-            )
-        percent = device.battery_percent
-        if percent is None:
-            return self._online_only(
-                source,
-                name,
-                "飞智手柄已连接；飞智空间站暂未给出可用电量档位（可能休眠）",
-            )
-        service_name = device.product_name.strip()
-        if service_name:
-            name = self._clean_name(service_name) or name
-        return HidReading(
-            percent,
-            device.charging,
-            True,
-            f"飞智空间站档位 {device.battery_level}（20% 步进）",
-            source,
-            name=name,
-            confidence=BatteryConfidence.Medium,
-        )
-
-
-DEFAULT_HANDLERS: tuple[HidProtocolHandler, ...] = (
-    A4TechMouseHandler(),
-    CompxKeyboardHandler(),
-    FlydigiXInputHandler(),
-)
+    @staticmethod
+    def _extract(raw: bytes, profile: BatteryProfile) -> int | None:
+        if profile.signature and not raw.startswith(profile.signature):
+            return None
+        if profile.offset >= len(raw):
+            return None
+        scaled = (raw[profile.offset] & profile.mask) * profile.scale
+        value = int(round(scaled))
+        if value < profile.minimum or value > profile.maximum:
+            return None
+        return value
 
 
 @dataclass
 class _HidState:
     key: str
     group: HidGroup
-    handler: HidProtocolHandler
+    profile: BatteryProfile | None
     source_node_id: str
     name: str
+    kind: DeviceKind
+    connected: bool = True
     percent: int | None = None
-    charging: bool | None = None
-    is_connected: bool = False
     last_updated_utc: datetime | None = None
     next_read_at: float | None = None
     note: str = ""
+    status_reason: BatteryStatusReason = BatteryStatusReason.NoProfile
+    confidence: BatteryConfidence = BatteryConfidence.Low
     unavailable_logged: bool = False
-    confidence: BatteryConfidence = BatteryConfidence.High
 
 
 class Hid24GBatteryProvider:
-    """Unified channel provider for auto-discovered 2.4G HID receivers."""
+    """Generic HID provider driven only by external declarative profiles."""
 
     id = PROVIDER_ID
     transport = BatteryTransport.Dongle24G
@@ -615,28 +316,83 @@ class Hid24GBatteryProvider:
     def __init__(
         self,
         backend: WindowsHidApi | None = None,
-        handlers: tuple[HidProtocolHandler, ...] | list[HidProtocolHandler] | None = None,
         group_resolver: HidGroupResolver | None = None,
         *,
+        profiles_dir: Path | None = None,
+        profile_store: ProfileStore | None = None,
         logger: logging.Logger | None = None,
         first_read_delay: float = FIRST_READ_DELAY_SECONDS,
         fallback_interval: float = FALLBACK_INTERVAL_SECONDS,
         timeout: float = 2.5,
     ) -> None:
         self.backend = backend or WindowsHidApi()
-        self.handlers = tuple(handlers or DEFAULT_HANDLERS)
         self.group_resolver = group_resolver or WindowsHidGroupResolver()
         self.logger = logger or logging.getLogger("BatteryTrayHub.battery.hid24g")
+        self.profile_store = profile_store or ProfileStore(
+            Path(profiles_dir) if profiles_dir is not None else default_profiles_dir(),
+            self.logger,
+        )
+        self.profile_store.load()
         self.first_read_delay = float(first_read_delay)
         self.fallback_interval = float(fallback_interval)
         self.timeout = float(timeout)
+        self.reader = _ProfileHidReader()
         self._states: dict[str, _HidState] = {}
 
     @staticmethod
     def _group_key(vendor_id: int, product_id: int, group_id: str) -> str:
         return f"hid24g:{vendor_id:04X}:{product_id:04X}:{group_id}"
 
-    def _discover(self) -> dict[str, tuple[HidGroup, HidProtocolHandler]]:
+    @staticmethod
+    def _infer_kind(group: HidGroup) -> DeviceKind:
+        usages = {(entry.get("usage_page"), entry.get("usage")) for entry in group.entries}
+        if (1, 5) in usages:
+            return DeviceKind.GAMEPAD
+        if (1, 2) in usages and (1, 6) in usages:
+            return DeviceKind.OTHER
+        if (1, 2) in usages:
+            return DeviceKind.MOUSE
+        if (1, 6) in usages:
+            return DeviceKind.KEYBOARD
+        return DeviceKind.OTHER
+
+    @staticmethod
+    def _is_candidate(group: HidGroup) -> bool:
+        return any(
+            (
+                entry.get("usage_page") == 1
+                and entry.get("usage") in (2, 5, 6)
+            )
+            or int(entry.get("usage_page", 0)) >= 0xFF00
+            for entry in group.entries
+        )
+
+    @staticmethod
+    def _display_name(group: HidGroup, profile: BatteryProfile | None) -> str:
+        if profile is not None:
+            return profile.name
+        for entry in group.entries:
+            text = str(entry.get("product_string") or "").strip()
+            if text:
+                return text
+        return f"HID 设备 {group.vendor_id:04X}:{group.product_id:04X}"
+
+    @staticmethod
+    def _source_path(group: HidGroup, profile: BatteryProfile | None) -> str:
+        if profile is not None:
+            target = _find_usage(group.entries, profile.usage_page, profile.usage)
+            if target is not None:
+                return _path_text(target.get("path", ""))
+        for entry in group.entries:
+            if entry.get("usage_page") == 1 and entry.get("usage") in (2, 5, 6):
+                return _path_text(entry.get("path", ""))
+        if group.entries:
+            return _path_text(group.entries[0].get("path", ""))
+        return ""
+
+    def _discover(
+        self,
+    ) -> dict[str, tuple[HidGroup, BatteryProfile | None]]:
         entries = list(self.backend.enumerate_devices())
         if not entries:
             return {}
@@ -651,7 +407,7 @@ class Hid24GBatteryProvider:
                 continue
             grouped.setdefault(group_id, []).append(entry)
 
-        found: dict[str, tuple[HidGroup, HidProtocolHandler]] = {}
+        found: dict[str, tuple[HidGroup, BatteryProfile | None]] = {}
         for group_id, group_entries in grouped.items():
             first = group_entries[0]
             group = HidGroup(
@@ -660,31 +416,65 @@ class Hid24GBatteryProvider:
                 product_id=int(first.get("product_id", 0)),
                 entries=tuple(group_entries),
             )
-            for handler in self.handlers:
-                if not handler.match(group):
-                    continue
-                key = self._group_key(group.vendor_id, group.product_id, group_id)
-                found[key] = (group, handler)
-                break
+            profile = self.profile_store.find(
+                group.vendor_id, group.product_id, group.entries
+            )
+            if profile is None and not self._is_candidate(group):
+                continue
+            key = self._group_key(group.vendor_id, group.product_id, group_id)
+            found[key] = (group, profile)
         return found
 
-    def _sample(self, state: _HidState, now: float) -> UnifiedDeviceBattery:
-        has_reading = bool(state.is_connected and state.percent is not None)
+    def _sample(self, state: _HidState) -> UnifiedDeviceBattery:
+        has_reading = bool(
+            state.connected
+            and state.percent is not None
+            and state.status_reason is BatteryStatusReason.Ok
+        )
         return UnifiedDeviceBattery(
             device_key=state.key,
             display_name=state.name,
             transport=BatteryTransport.Dongle24G,
-            battery_percent=state.percent if state.is_connected else None,
-            confidence=state.confidence if has_reading else BatteryConfidence.Low,
-            is_connected=state.is_connected,
+            battery_percent=state.percent if has_reading else None,
+            confidence=(
+                BatteryConfidence.High if has_reading else BatteryConfidence.Low
+            ),
+            connection_state=(
+                BatteryConnectionState.Connected
+                if state.connected
+                else BatteryConnectionState.Disconnected
+            ),
+            status_reason=(
+                state.status_reason
+                if state.connected
+                else BatteryStatusReason.Disconnected
+            ),
             last_updated_utc=state.last_updated_utc,
             source_node_id=state.source_node_id,
-            device_kind=state.handler.kind,
-            charging=state.charging,
+            device_kind=state.kind,
+            charging=None,
             note=state.note,
         )
 
+    def _schedule(self, state: _HidState, now: float) -> None:
+        if state.profile is None:
+            state.percent = None
+            state.next_read_at = None
+            state.status_reason = BatteryStatusReason.NoProfile
+            state.confidence = BatteryConfidence.Low
+            state.note = NO_PROFILE_NOTE
+            state.unavailable_logged = True
+        else:
+            state.percent = None
+            state.next_read_at = now + self.first_read_delay
+            state.status_reason = BatteryStatusReason.Unsupported
+            state.confidence = BatteryConfidence.Low
+            state.note = WAITING_NOTE
+            state.unavailable_logged = False
+
     def poll(self, now: float, *, force: bool = False) -> list[UnifiedDeviceBattery]:
+        if force:
+            self.profile_store.load()
         try:
             discovered = self._discover()
         except Exception as exc:
@@ -696,137 +486,139 @@ class Hid24GBatteryProvider:
                     transport=BatteryTransport.Dongle24G,
                     battery_percent=None,
                     confidence=BatteryConfidence.Low,
-                    is_connected=False,
+                    connection_state=BatteryConnectionState.Disconnected,
+                    status_reason=BatteryStatusReason.Unsupported,
                     last_updated_utc=state.last_updated_utc,
                     source_node_id=state.source_node_id,
-                    device_kind=state.handler.kind,
+                    device_kind=state.kind,
                     charging=None,
-                    note=f"2.4G 接收器枚举失败：{exc}",
+                    note=f"HID 枚举失败：{exc}",
                 )
                 for _, state in sorted(self._states.items())
             ]
 
         now_utc = datetime.fromtimestamp(now, tz=timezone.utc)
-        for key, (group, handler) in discovered.items():
-            source = handler.source_path(group)
+        for key, (group, profile) in discovered.items():
+            source = self._source_path(group, profile)
+            name = self._display_name(group, profile)
+            kind = profile.kind if profile is not None else self._infer_kind(group)
             previous = self._states.get(key)
             if previous is None:
-                self._states[key] = _HidState(
+                state = _HidState(
                     key=key,
                     group=group,
-                    handler=handler,
+                    profile=profile,
                     source_node_id=source,
-                    name=handler.default_name,
-                    is_connected=True,
-                    next_read_at=now + self.first_read_delay,
-                    note=WAITING_NOTE,
+                    name=name,
+                    kind=kind,
                 )
+                self._schedule(state, now)
+                self._states[key] = state
                 self.logger.info(
-                    "battery[hid24g] discovered key=%s source=%s handler=%s",
+                    "battery[hid24g] discovered key=%s source=%s profile=%s",
                     key,
                     source,
-                    handler.id,
+                    profile.id if profile is not None else "-",
                 )
                 continue
-            topology_changed = previous.source_node_id != source
+
+            old_profile = previous.profile.id if previous.profile is not None else None
+            new_profile = profile.id if profile is not None else None
+            changed = (
+                old_profile != new_profile
+                or previous.source_node_id != source
+                or previous.group.group_id != group.group_id
+            )
+            was_connected = previous.connected
             previous.group = group
-            previous.handler = handler
+            previous.profile = profile
             previous.source_node_id = source
-            if topology_changed:
-                previous.percent = None
-                previous.charging = None
-                previous.is_connected = True
-                previous.next_read_at = now + self.first_read_delay
-                previous.note = WAITING_NOTE
-                previous.unavailable_logged = False
+            previous.name = name
+            previous.kind = kind
+            if not was_connected:
+                previous.connected = True
+                self._schedule(previous, now)
+            elif changed:
+                self._schedule(previous, now)
                 self.logger.info(
-                    "battery[hid24g] interface topology changed key=%s source=%s",
+                    "battery[hid24g] profile/topology changed key=%s source=%s profile=%s",
                     key,
                     source,
+                    new_profile or "-",
                 )
-            elif previous.next_read_at is None:
-                # The receiver came back with the same interface path.  Give
-                # vendor firmware time to finish enumeration before querying.
-                previous.percent = None
-                previous.charging = None
-                previous.is_connected = True
-                previous.next_read_at = now + self.first_read_delay
-                previous.note = WAITING_NOTE
-                previous.unavailable_logged = False
 
         for key, state in self._states.items():
             if key not in discovered:
-                if state.is_connected or state.percent is not None:
+                if state.connected:
                     self.logger.info(
                         "battery[hid24g] removed key=%s last_source=%s",
                         key,
                         state.source_node_id,
                     )
+                state.connected = False
                 state.percent = None
-                state.charging = None
-                state.is_connected = False
                 state.next_read_at = None
+                state.status_reason = BatteryStatusReason.Disconnected
+                state.confidence = BatteryConfidence.Low
                 state.note = REMOVED_NOTE
-                state.unavailable_logged = False
+                continue
+            if not state.connected or state.profile is None:
                 continue
             due = state.next_read_at is None or now >= state.next_read_at
             if not (force or due):
                 continue
-            before = state.percent if state.is_connected else None
+            before = state.percent if state.status_reason is BatteryStatusReason.Ok else None
             try:
-                reading = state.handler.read(state.group, self.backend, self.timeout)
+                reading = self.reader.read(
+                    state.group, state.profile, self.backend, self.timeout
+                )
             except Exception as exc:
                 self.logger.warning(
-                    "battery[hid24g] read failed key=%s source=%s reason=%s",
+                    "battery[hid24g] profile read failed key=%s source=%s reason=%s",
                     key,
                     state.source_node_id,
                     exc,
                 )
                 reading = HidReading(
-                    None, None, True, f"HID 读取失败：{exc}", state.source_node_id
+                    None,
+                    None,
+                    True,
+                    f"{READ_FAILED_NOTE}：{exc}",
+                    state.source_node_id,
+                    status_reason=BatteryStatusReason.Unsupported,
+                    confidence=BatteryConfidence.Low,
                 )
             state.next_read_at = now + self.fallback_interval
             if reading.name:
                 state.name = reading.name
             if reading.source_node_id:
                 state.source_node_id = reading.source_node_id
-            if reading.percent is not None and reading.present:
+            if reading.percent is not None:
                 state.percent = reading.percent
-                state.charging = reading.charging
-                state.is_connected = True
-                state.confidence = reading.confidence or BatteryConfidence.High
+                state.status_reason = BatteryStatusReason.Ok
+                state.confidence = reading.confidence
                 state.last_updated_utc = now_utc
                 state.note = reading.note
                 state.unavailable_logged = False
                 if before != reading.percent:
                     self.logger.info(
-                        "battery[hid24g] updated key=%s source=%s percent=%s charging=%s",
+                        "battery[hid24g] updated key=%s source=%s profile=%s percent=%s",
                         key,
                         state.source_node_id,
+                        state.profile.id,
                         reading.percent,
-                        reading.charging,
                     )
             else:
                 state.percent = None
-                state.charging = reading.charging if reading.online_only else None
+                state.status_reason = BatteryStatusReason.Unsupported
                 state.confidence = BatteryConfidence.Low
-                # Access-denied / wired-only nodes are still physically
-                # present: expose them as online with an unknown percentage.
-                state.is_connected = bool(reading.online_only)
-                state.note = reading.note or "本次未读到电量"
-                if reading.access_denied:
+                state.note = reading.note or f"{READ_FAILED_NOTE}：Profile 未返回有效电量"
+                if not state.unavailable_logged:
                     self.logger.warning(
-                        "battery[hid24g] access denied key=%s source=%s reason=%s",
+                        "battery[hid24g] no reading key=%s source=%s profile=%s reason=%s",
                         key,
                         state.source_node_id,
-                        state.note,
-                    )
-                    state.unavailable_logged = True
-                elif not state.unavailable_logged:
-                    self.logger.info(
-                        "battery[hid24g] no reading key=%s source=%s reason=%s",
-                        key,
-                        state.source_node_id,
+                        state.profile.id,
                         state.note,
                     )
                     state.unavailable_logged = True
@@ -837,10 +629,7 @@ class Hid24GBatteryProvider:
                         state.source_node_id,
                     )
 
-        return [
-            self._sample(state, now)
-            for _, state in sorted(self._states.items())
-        ]
+        return [self._sample(state) for _, state in sorted(self._states.items())]
 
     def topology_signature(self) -> tuple[object, ...]:
         try:
@@ -848,10 +637,10 @@ class Hid24GBatteryProvider:
                 sorted(
                     (
                         key,
-                        handler.source_path(group),
-                        handler.id,
+                        self._source_path(group, profile),
+                        profile.id if profile is not None else "",
                     )
-                    for key, (group, handler) in self._discover().items()
+                    for key, (group, profile) in self._discover().items()
                 )
             )
         except Exception:
@@ -861,12 +650,14 @@ class Hid24GBatteryProvider:
         due = [
             state.next_read_at
             for state in self._states.values()
-            if state.next_read_at is not None
+            if state.connected
+            and state.profile is not None
+            and state.next_read_at is not None
         ]
         return min(due) if due else None
 
     def close(self) -> None:
-        """No persistent handles; present for the provider lifecycle contract."""
+        """No persistent handles; every query closes in its own finally block."""
 
     def __enter__(self) -> "Hid24GBatteryProvider":
         return self

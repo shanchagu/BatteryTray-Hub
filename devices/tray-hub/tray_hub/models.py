@@ -76,6 +76,7 @@ class Device:
     status: DeviceStatus = DeviceStatus.OFFLINE
     last_seen: float | None = None
     note: str = ""
+    status_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ class DeviceObservation:
     present: bool
     note: str = ""
     online_only: bool = False
+    status_reason: str = ""
 
 
 def clean_percent(value: object) -> int | None:
@@ -136,6 +138,10 @@ def apply_observation(
             status=DeviceStatus.ONLINE,
             last_seen=now,
             note=observation.note,
+            status_reason=(
+                observation.status_reason
+                or (previous.status_reason if previous else "")
+            ),
         )
 
     if observation.present and observation.online_only:
@@ -151,6 +157,7 @@ def apply_observation(
             status=DeviceStatus.ONLINE,
             last_seen=previous.last_seen if previous else None,
             note=observation.note,
+            status_reason=observation.status_reason,
         )
 
     if observation.present:
@@ -172,6 +179,10 @@ def apply_observation(
             status=DeviceStatus.SLEEPING if fresh_enough else DeviceStatus.OFFLINE,
             last_seen=previous.last_seen if previous else None,
             note=observation.note,
+            status_reason=(
+                observation.status_reason
+                or (previous.status_reason if previous else "")
+            ),
         )
 
     return Device(
@@ -182,6 +193,7 @@ def apply_observation(
         status=DeviceStatus.OFFLINE,
         last_seen=previous.last_seen if previous else None,
         note=observation.note,
+        status_reason=observation.status_reason,
     )
 
 

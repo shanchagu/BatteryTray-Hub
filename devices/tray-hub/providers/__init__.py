@@ -1,9 +1,8 @@
 """Provider registry.
 
-The shipped build exposes one auto-discovering facade.  The older per-model
-providers remain importable for protocol reference and rollback, but are no
-longer registered separately because that would duplicate devices now owned
-by the unified battery layer.
+The shipped build exposes one auto-discovering facade.  The legacy HFP provider
+remains importable for protocol reference only; all 2.4G vendor parsing has
+left the core and is supplied by external profiles or bridge providers.
 """
 
 from __future__ import annotations
@@ -12,8 +11,6 @@ from tray_hub.battery.provider import UnifiedBatteryProvider
 
 from .base import Provider, ProviderInfo
 from .headset import HeadsetProvider
-from .keyboard import KeyboardProvider
-from .mouse import MouseProvider
 
 
 def default_providers() -> list[Provider]:
@@ -23,8 +20,6 @@ def default_providers() -> list[Provider]:
 
 __all__ = [
     "HeadsetProvider",
-    "KeyboardProvider",
-    "MouseProvider",
     "Provider",
     "ProviderInfo",
     "UnifiedBatteryProvider",

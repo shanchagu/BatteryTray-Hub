@@ -20,7 +20,13 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from ..models import DeviceKind
-from .models import BatteryConfidence, BatteryTransport, UnifiedDeviceBattery
+from .models import (
+    BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
+    BatteryTransport,
+    UnifiedDeviceBattery,
+)
 
 PROVIDER_ID = "bluetooth-ble"
 BATTERY_SERVICE_UUID = "0000180F-0000-1000-8000-00805F9B34FB"
@@ -179,7 +185,16 @@ class BleBatteryProvider:
             confidence=(
                 BatteryConfidence.High if state.is_connected else BatteryConfidence.Low
             ),
-            is_connected=state.is_connected,
+            connection_state=(
+                BatteryConnectionState.Connected
+                if state.is_connected
+                else BatteryConnectionState.Disconnected
+            ),
+            status_reason=(
+                BatteryStatusReason.Ok
+                if state.is_connected
+                else BatteryStatusReason.Disconnected
+            ),
             last_updated_utc=state.last_updated_utc,
             source_node_id=state.source_node_id or f"ble:{state.device.address}",
             device_kind=DeviceKind.OTHER,
@@ -213,7 +228,8 @@ class BleBatteryProvider:
                     transport=BatteryTransport.BluetoothBle,
                     battery_percent=None,
                     confidence=BatteryConfidence.Low,
-                    is_connected=False,
+                    connection_state=BatteryConnectionState.Disconnected,
+                    status_reason=BatteryStatusReason.Unsupported,
                     last_updated_utc=state.last_updated_utc,
                     source_node_id=state.source_node_id or f"ble:{state.device.address}",
                     device_kind=DeviceKind.OTHER,

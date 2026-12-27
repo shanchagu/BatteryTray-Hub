@@ -9,3 +9,7 @@ __pycache__/
 # 运行时数据 / 自检临时文件
 data/
 selftest_tmp/
+
+# 用户本地外部 2.4G Profile / 桥接 Provider；仓库只保留契约 README
+devices/tray-hub/profiles/*.json
+devices/tray-hub/bridges/*.py

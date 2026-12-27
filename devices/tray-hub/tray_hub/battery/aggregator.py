@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from ..models import DeviceKind, clean_percent
-from .models import BatteryConfidence, BatteryTransport, UnifiedDeviceBattery
+from .models import (
+    BatteryConfidence,
+    BatteryConnectionState,
+    BatteryStatusReason,
+    BatteryTransport,
+    UnifiedDeviceBattery,
+)
 
 
 class BatterySource(Protocol):
@@ -90,7 +96,8 @@ class BatteryAggregator:
                         record,
                         battery_percent=None,
                         confidence=BatteryConfidence.Low,
-                        is_connected=False,
+                        connection_state=BatteryConnectionState.Disconnected,
+                        status_reason=BatteryStatusReason.Unsupported,
                         note="电量采集器异常，等待下次扫描",
                     )
                     for record in self._last_by_source.get(source_id, [])
@@ -105,17 +112,27 @@ class BatteryAggregator:
                 percent = clean_percent(record.battery_percent)
                 connected = bool(record.is_connected)
                 if record.battery_percent is not None and percent is None:
-                    connected = False
+                    record = replace(
+                        record,
+                        battery_percent=None,
+                        confidence=BatteryConfidence.Low,
+                        status_reason=BatteryStatusReason.Unsupported,
+                    )
                 if not connected:
                     percent = None
+                    record = replace(
+                        record,
+                        battery_percent=None,
+                        confidence=BatteryConfidence.Low,
+                        status_reason=BatteryStatusReason.Disconnected,
+                    )
                 valid.append(
                     replace(
                         record,
                         battery_percent=percent,
-                        is_connected=connected,
                         confidence=(
                             record.confidence
-                            if connected
+                            if connected and percent is not None
                             else BatteryConfidence.Low
                         ),
                     )
