@@ -11,7 +11,7 @@
 - 从 [Releases](https://github.com/shanchagu/OVO/releases) 下载 `KeyboardBatteryTray-v1.0.0-win64.zip`，解压到任意普通文件夹（桌面、`%LOCALAPPDATA%\Programs` 等），双击 `KeyboardBatteryTray.exe` 即可。
 - 不需要官方驱动，单独运行即可工作。
 - 开机自启**默认没有开启**。需要的话，托盘图标右键 → 勾选「开机自启（当前用户）」。
-- 仓库中本工具的源码位于 `keyboard/` 子目录，根目录是鼠标电量托盘（MouseBatteryTray）。
+- 仓库中本工具的源码位于 `devices/keyboard-tray/`，与鼠标电量托盘 `devices/mouse-tray/` 同级；`requirements.txt` 与 `build.ps1` 都在本目录内，独立于鼠标工具。
 
 ## 实测状态（2026-12-27）
 
@@ -111,7 +111,7 @@
 ## 开发与重新构建
 
 ```powershell
-# 在 keyboard/ 子目录下
+# 在 devices/keyboard-tray/ 目录下
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe -m unittest discover -s tests -v
