@@ -1,6 +1,6 @@
 # OVO — 外设电量托盘
 
-在 Windows 任务栏托盘显示外设电量。当前唯一产品是 **BatteryTray Hub v2.0.3**：经典蓝牙 HFP 与可选 BLE 由内置通道管理；2.4G HID 只提供通用发现 / 读写引擎，私有电量协议全部通过外部 Profile 或外部桥接 Provider 扩展。
+在 Windows 任务栏托盘显示外设电量。当前唯一产品是 **BatteryTray Hub v2.0.4**：经典蓝牙 HFP 与可选 BLE 由内置通道管理；2.4G HID 只提供通用发现 / 读写引擎，私有电量协议全部通过外部 Profile 或外部桥接 Provider 扩展。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库**不内置任何厂商 2.4G 电量协议解析，也不附带厂商 Profile**；只提供 HID 发现 / 读写通道与外部 Profile 扩展点。没有匹配规则的设备默认显示**「已连接（无电量协议）」**，这是刻意降级，不是 Bug。
 
@@ -62,7 +62,7 @@
 
 ## 安装
 
-1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载 [`BatteryTrayHub-v2.0.3-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.12.0/BatteryTrayHub-v2.0.3-win64.zip)。
+1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载 [`BatteryTrayHub-v2.0.4-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.13.0/BatteryTrayHub-v2.0.4-win64.zip)。
 2. 解压到普通文件夹。
 3. 运行 `BatteryTrayHub.exe`；开机自启默认关闭，可在托盘右键菜单开启。
 

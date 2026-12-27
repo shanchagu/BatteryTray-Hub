@@ -15,6 +15,7 @@ reads and handle cleanup.  Every HID handle is short-lived and closed in a
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -289,6 +290,8 @@ class HidGroup:
     vendor_id: int
     product_id: int
     entries: tuple[dict, ...]
+    role: DeviceKind = DeviceKind.OTHER
+    roles: tuple[DeviceKind, ...] = ()
 
     # The aggregated parent keeps every child HID interface.  These read-only
     # views make that contract explicit for diagnostics and for profile
@@ -586,6 +589,11 @@ class Hid24GBatteryProvider:
     def _logical_key(self, group: HidGroup, role: DeviceKind) -> str:
         serial = self._serial(group)
         if serial:
+            if len(group.roles) > 1:
+                return (
+                    f"hid24g:sn:{group.vendor_id:04X}:{group.product_id:04X}:"
+                    f"{role.value}:{serial}"
+                )
             return (
                 f"hid24g:sn:{group.vendor_id:04X}:{group.product_id:04X}:{serial}"
             )
@@ -606,44 +614,127 @@ class Hid24GBatteryProvider:
         value = str(text or "").strip()
         return "" if value.casefold() in _GENERIC_HID_NAMES else value
 
+    @staticmethod
+    def _entry_usage_role(entry: dict) -> DeviceKind | None:
+        try:
+            page = int(entry.get("usage_page", 0))
+            usage = int(entry.get("usage", 0))
+        except (TypeError, ValueError):
+            return None
+        if page == 1:
+            if usage == 2:
+                return DeviceKind.MOUSE
+            if usage == 6:
+                return DeviceKind.KEYBOARD
+            if usage == 5:
+                return DeviceKind.GAMEPAD
+        if page == 0x0B:
+            return DeviceKind.HEADSET
+        return None
+
+    @classmethod
+    def _entry_roles(cls, entry: dict) -> set[DeviceKind]:
+        roles: set[DeviceKind] = set()
+        usage_role = cls._entry_usage_role(entry)
+        if usage_role is not None:
+            roles.add(usage_role)
+        # PnP friendly names and product strings also carry role evidence.
+        # This keeps a keyboard discoverable when its boot-usage collection is
+        # temporarily absent because another process holds the HID handle.
+        for field in ("product_string", "pnp_friendly_name"):
+            text = cls._meaningful(entry.get(field))
+            if not text:
+                continue
+            role = cls._role_from_text(text)
+            if role is not None:
+                roles.add(role)
+        return roles
+
+    @classmethod
+    def _entry_role(cls, entry: dict) -> DeviceKind:
+        usage_role = cls._entry_usage_role(entry)
+        if usage_role is not None:
+            return usage_role
+        roles = cls._entry_roles(entry)
+        for role in (
+            DeviceKind.KEYBOARD,
+            DeviceKind.MOUSE,
+            DeviceKind.GAMEPAD,
+            DeviceKind.HEADSET,
+        ):
+            if role in roles:
+                return role
+        return DeviceKind.OTHER
+
+    @staticmethod
+    def _has_consumer_control(entries: tuple[dict, ...]) -> bool:
+        for entry in entries:
+            try:
+                if (
+                    int(entry.get("usage_page", 0)) == 0x0C
+                    and int(entry.get("usage", 0)) == 1
+                ):
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    @classmethod
+    def _consumer_keyboard_fallback(cls, entries: tuple[dict, ...]) -> bool:
+        """Whether Consumer Control plus no other role should count as keyboard.
+
+        Keyboards often expose their media keys on a Consumer Control
+        collection even when the boot-keyboard collection is not enumerated.
+        Microphones/headsets also expose Consumer Control, so their names are
+        explicitly excluded from this fallback.
+        """
+        if not cls._has_consumer_control(entries):
+            return False
+        text = " ".join(
+            str(entry.get(field) or "")
+            for entry in entries
+            for field in ("product_string", "pnp_friendly_name")
+        ).casefold()
+        tokens = {token for token in re.split(r"[^0-9a-z]+", text) if token}
+        if (
+            "mic" in tokens
+            or any(token.endswith("mic") for token in tokens)
+            or any(
+                keyword in text
+                for keyword in (
+                    "microphone",
+                    "麦克风",
+                    "麦克",
+                    "headset",
+                    "headphone",
+                    "earphone",
+                    "耳机",
+                    "gamepad",
+                    "手柄",
+                )
+            )
+        ):
+            return False
+        return True
+
+    @classmethod
+    def _roles_of_entries(cls, entries: tuple[dict, ...]) -> set[DeviceKind]:
+        roles: set[DeviceKind] = set()
+        for entry in entries:
+            roles.update(cls._entry_roles(entry))
+        if not roles and cls._consumer_keyboard_fallback(entries):
+            roles.add(DeviceKind.KEYBOARD)
+        return roles
+
     @classmethod
     def _infer_kind(cls, group: HidGroup) -> DeviceKind:
-        usages = {(entry.get("usage_page"), entry.get("usage")) for entry in group.entries}
-        roles: set[DeviceKind] = set()
-        if (1, 5) in usages:
-            roles.add(DeviceKind.GAMEPAD)
-        if (1, 2) in usages:
-            roles.add(DeviceKind.MOUSE)
-        if (1, 6) in usages:
-            roles.add(DeviceKind.KEYBOARD)
-        if any(entry.get("usage_page") == 0x0B for entry in group.entries):
-            roles.add(DeviceKind.HEADSET)
+        if group.roles:
+            return group.role
+        roles = cls._roles_of_entries(group.entries)
         if len(roles) == 1:
             return next(iter(roles))
-
-        product_roles = {
-            role
-            for role in (
-                cls._role_from_text(str(entry.get("product_string") or ""))
-                for entry in group.entries
-                if cls._meaningful(entry.get("product_string"))
-            )
-            if role is not None
-        }
-        if len(product_roles) == 1:
-            return next(iter(product_roles))
-
-        friendly_roles = {
-            role
-            for role in (
-                cls._role_from_text(str(entry.get("pnp_friendly_name") or ""))
-                for entry in group.entries
-                if cls._meaningful(entry.get("pnp_friendly_name"))
-            )
-            if role is not None
-        }
-        if len(friendly_roles) == 1:
-            return next(iter(friendly_roles))
+        if roles == {DeviceKind.KEYBOARD, DeviceKind.MOUSE}:
+            return DeviceKind.KEYBOARD
         return DeviceKind.OTHER
 
     @classmethod
@@ -652,6 +743,24 @@ class Hid24GBatteryProvider:
     ) -> str:
         if profile is not None:
             return profile.name
+        for entry in group.entries:
+            text = cls._meaningful(entry.get("product_string"))
+            product_role = cls._role_from_text(text) if text else None
+            if text and (
+                role is DeviceKind.OTHER
+                or product_role in (None, role)
+            ):
+                return text
+        for entry in group.entries:
+            text = cls._meaningful(entry.get("pnp_friendly_name"))
+            friendly_role = cls._role_from_text(text) if text else None
+            if text and (
+                role is DeviceKind.OTHER
+                or friendly_role in (None, role)
+            ):
+                return text
+        # Keep a meaningful name even when it only carries the other role of
+        # a combo receiver; the role label above still identifies the card.
         for entry in group.entries:
             text = cls._meaningful(entry.get("product_string"))
             if text:
@@ -677,12 +786,59 @@ class Hid24GBatteryProvider:
             )
             if target is not None:
                 return _path_text(target.get("path", ""))
+        role = group.role if group.roles else None
+        wanted_usages = {
+            DeviceKind.MOUSE: (1, 2),
+            DeviceKind.KEYBOARD: (1, 6),
+            DeviceKind.GAMEPAD: (1, 5),
+        }
+        if role in wanted_usages:
+            page, usage = wanted_usages[role]
+            for entry in group.entries:
+                if (
+                    entry.get("usage_page") == page
+                    and entry.get("usage") == usage
+                ):
+                    return _path_text(entry.get("path", ""))
+        if role is DeviceKind.HEADSET:
+            for entry in group.entries:
+                if entry.get("usage_page") == 0x0B:
+                    return _path_text(entry.get("path", ""))
         for entry in group.entries:
             if entry.get("usage_page") == 1 and entry.get("usage") in (2, 5, 6):
                 return _path_text(entry.get("path", ""))
         if group.entries:
             return _path_text(group.entries[0].get("path", ""))
         return ""
+
+    def _log_discover_drop(
+        self,
+        reason: str,
+        container_id: str,
+        entry: dict,
+        role: DeviceKind,
+    ) -> None:
+        try:
+            vendor_id = int(entry.get("vendor_id", 0))
+            product_id = int(entry.get("product_id", 0))
+        except (TypeError, ValueError):
+            vendor_id, product_id = 0, 0
+        try:
+            usage_page = int(entry.get("usage_page", 0))
+            usage = int(entry.get("usage", 0))
+        except (TypeError, ValueError):
+            usage_page, usage = 0, 0
+        self.logger.warning(
+            "[Discover-Drop] Reason=%s ContainerId=%s VidPid=%04X:%04X "
+            "UsagePage=0x%04X Usage=0x%04X Role=%s",
+            reason,
+            container_id or "-",
+            vendor_id,
+            product_id,
+            usage_page,
+            usage,
+            role.value,
+        )
 
     def _discover(
         self,
@@ -694,11 +850,30 @@ class Hid24GBatteryProvider:
         grouped: dict[str, list[dict]] = {}
         for entry in entries:
             path = entry.get("path")
+            container_id = str(entry.get("container_id") or "")
+            role_hint = self._entry_role(entry)
             if path is None:
+                self._log_discover_drop(
+                    "missing-device-path", container_id, entry, role_hint
+                )
                 continue
             group_id = groups_by_path.get(_path_key(path))
             if not group_id:
-                continue
+                # A transient PnP lookup failure (for example while another
+                # process holds the HID handle) must not hide the collection.
+                # Keep it under a physical fallback group and let role
+                # recognition below decide whether it is a real peripheral.
+                group_id = (
+                    f"container:{container_id}"
+                    if container_id
+                    else "path:" + _path_text(path)
+                )
+                self.logger.warning(
+                    "battery[hid24g] resolver missed HID interface; "
+                    "using fallback group=%s path=%s",
+                    group_id,
+                    _path_text(path),
+                )
             grouped.setdefault(group_id, []).append(entry)
 
         found: dict[str, tuple[HidGroup, BatteryProfile | None]] = {}
@@ -712,39 +887,65 @@ class Hid24GBatteryProvider:
                     str(entry.get("usage", "")),
                 )
             )
+            parent_entries = tuple(group_entries)
+            all_roles = self._roles_of_entries(parent_entries)
+            if not all_roles:
+                all_roles.add(DeviceKind.OTHER)
+            ordered_roles = tuple(
+                sorted(all_roles, key=lambda role: role.order)
+            )
+            multi_role = len(ordered_roles) > 1
             first = group_entries[0]
-            group = HidGroup(
-                group_id=group_id,
-                vendor_id=int(first.get("vendor_id", 0)),
-                product_id=int(first.get("product_id", 0)),
-                entries=tuple(group_entries),
-            )
-            profile = self.profile_store.find(
-                group.vendor_id, group.product_id, group.entries
-            )
-            if profile is not None:
-                owner = next(
-                    (
-                        entry
-                        for entry in group.entries
-                        if profile.matches_interface(
-                            entry, group.vendor_id, group.product_id
-                        )
-                    ),
-                    None,
+            for role in ordered_roles:
+                # A receiver with both mouse and keyboard collections yields
+                # one stable record per role.  Every role keeps the full
+                # parent child list for profile matching and diagnostics.
+                sub_group_id = (
+                    f"{group_id}#{role.value}" if multi_role else group_id
                 )
-                if owner is not None:
-                    vendor_id, product_id = _entry_vid_pid(
-                        owner, group.vendor_id, group.product_id
+                group = HidGroup(
+                    group_id=sub_group_id,
+                    vendor_id=int(first.get("vendor_id", 0)),
+                    product_id=int(first.get("product_id", 0)),
+                    entries=parent_entries,
+                    role=role,
+                    roles=ordered_roles,
+                )
+                profile = self.profile_store.find(
+                    group.vendor_id,
+                    group.product_id,
+                    group.entries,
+                    role=role,
+                )
+                if profile is not None:
+                    owner = next(
+                        (
+                            entry
+                            for entry in group.entries
+                            if profile.matches_interface(
+                                entry,
+                                group.vendor_id,
+                                group.product_id,
+                            )
+                        ),
+                        None,
                     )
-                    if vendor_id is not None and product_id is not None:
-                        group = replace(
-                            group,
-                            vendor_id=vendor_id,
-                            product_id=product_id,
+                    if owner is not None:
+                        vendor_id, product_id = _entry_vid_pid(
+                            owner, group.vendor_id, group.product_id
                         )
-            key = self._group_key(group.vendor_id, group.product_id, group_id)
-            found[key] = (group, profile)
+                        if vendor_id is not None and product_id is not None:
+                            group = replace(
+                                group,
+                                vendor_id=vendor_id,
+                                product_id=product_id,
+                            )
+                key = self._group_key(
+                    group.vendor_id,
+                    group.product_id,
+                    sub_group_id,
+                )
+                found[key] = (group, profile)
         return found
 
     def _sample(self, state: _HidState) -> UnifiedDeviceBattery:

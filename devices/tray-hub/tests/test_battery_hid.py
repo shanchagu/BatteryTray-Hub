@@ -77,6 +77,25 @@ FEATURE_PROFILE = {
     "reportLength": 16,
 }
 
+COMBO_KEYBOARD_PROFILE = {
+    "id": "test-combo-keyboard",
+    "name": "Test Combo Keyboard",
+    "kind": "keyboard",
+    "vid": "0x1234",
+    "pid": "0x0001",
+    "usagePage": "0xFF02",
+    "usage": "0x0002",
+    "reportId": 1,
+    "reportType": "feature",
+    "offset": 2,
+    "mask": 255,
+    "scale": 1,
+    "min": 0,
+    "max": 100,
+    "signature": "12 34",
+    "reportLength": 16,
+}
+
 
 def info(vid, pid, usage_page, usage, path):
     return {
@@ -96,12 +115,35 @@ def receiver_entries(cmd, inp, *, boot_only=False):
     return entries
 
 
+def combo_receiver_entries():
+    keyboard_path = b"\\\\?\\HID#VID_1234&PID_0001&MI_00#combo-keyboard"
+    mouse_path = b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col01#combo-mouse"
+    keyboard_vendor_path = b"\\\\?\\HID#VID_1234&PID_0001&MI_02#combo-keyboard-vendor"
+    entries = [
+        info(VID, PID_RECEIVER, 1, 6, keyboard_path),
+        info(VID, PID_RECEIVER, 1, 2, mouse_path),
+        info(VID, PID_RECEIVER, 0xFF01, 1, IN_1),
+        info(VID, PID_RECEIVER, 0xFF02, 2, keyboard_vendor_path),
+        info(VID, PID_RECEIVER, 0xFF02, 1, CMD_1),
+    ]
+    for entry in entries:
+        entry["product_string"] = "2.4G Wireless Receiver"
+    entries[0]["pnp_friendly_name"] = "HID Keyboard Device"
+    entries[1]["pnp_friendly_name"] = "HID-compliant mouse"
+    return entries, keyboard_vendor_path
+
+
 class FakeResolver:
     def __init__(self, groups):
         self.groups = groups
 
     def resolve(self, entries):
-        return {bytes(entry["path"]): self.groups[str(entry["path"])] for entry in entries}
+        return {
+            bytes(entry["path"]): self.groups[str(entry["path"])]
+            for entry in entries
+            if entry.get("path") is not None
+            and str(entry["path"]) in self.groups
+        }
 
 
 class FakeDevice:
@@ -241,6 +283,146 @@ class NoProfileFallbackTests(HidTestCase):
         self.assertEqual(record.display_name, "CastMic G30")
         self.assertFalse(record.recognized)
         self.assertEqual(record.device_key, "hid24g:1234:0010:other")
+
+    def test_keyboard_mouse_combo_receiver_is_recognized_as_keyboard(self):
+        keyboard_path = b"\\\\?\\HID#VID_1234&PID_0020&MI_00#keyboard"
+        mouse_path = b"\\\\?\\HID#VID_1234&PID_0020&MI_01#mouse"
+        keyboard = info(VID, 0x0020, 1, 6, keyboard_path)
+        mouse = info(VID, 0x0020, 1, 2, mouse_path)
+        for entry, friendly in (
+            (keyboard, "HID Keyboard Device"),
+            (mouse, "HID-compliant mouse"),
+        ):
+            entry["product_string"] = "2.4G Wireless Receiver"
+            entry["pnp_friendly_name"] = friendly
+        provider, _ = self.make_provider(
+            [keyboard, mouse],
+            {
+                str(keyboard_path): "container:combo",
+                str(mouse_path): "container:combo",
+            },
+        )
+        records = provider.poll(1000.0)
+        by_kind = {record.device_kind: record for record in records}
+        self.assertEqual(
+            set(by_kind),
+            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
+        )
+        for record in records:
+            self.assertTrue(record.recognized)
+            self.assertIsNone(record.battery_percent)
+            self.assertIs(record.connection_state, BatteryConnectionState.Connected)
+            self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
+        self.assertEqual(
+            by_kind[DeviceKind.KEYBOARD].device_key,
+            "hid24g:1234:0020:keyboard",
+        )
+        self.assertEqual(
+            by_kind[DeviceKind.MOUSE].device_key,
+            "hid24g:1234:0020:mouse",
+        )
+        self.assertTrue(by_kind[DeviceKind.KEYBOARD].session_key.endswith("#keyboard"))
+        self.assertTrue(by_kind[DeviceKind.MOUSE].session_key.endswith("#mouse"))
+
+    def test_keyboard_consumer_control_node_is_kept_as_fallback_role(self):
+        keyboard_path = b"\\\\?\\HID#VID_1234&PID_0021&MI_00#keyboard"
+        consumer_path = b"\\\\?\\HID#VID_1234&PID_0021&MI_01#consumer"
+        keyboard = info(VID, 0x0021, 1, 6, keyboard_path)
+        consumer = info(VID, 0x0021, 0x0C, 1, consumer_path)
+        for entry in (keyboard, consumer):
+            entry["product_string"] = "2.4G Wireless Receiver"
+        provider, _ = self.make_provider(
+            [keyboard, consumer],
+            {
+                str(keyboard_path): "container:keyboard-consumer",
+                str(consumer_path): "container:keyboard-consumer",
+            },
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.device_kind, DeviceKind.KEYBOARD)
+        self.assertTrue(record.recognized)
+        self.assertIn(
+            consumer_path.decode("ascii"),
+            provider._states[next(iter(provider._states))].group.ChildDevicePaths,
+        )
+
+    def test_consumer_only_microphone_is_not_misclassified_as_keyboard(self):
+        consumer_path = b"\\\\?\\HID#VID_1234&PID_0022&MI_00#mic-consumer"
+        vendor_path = b"\\\\?\\HID#VID_1234&PID_0022&MI_01#mic-vendor"
+        consumer = info(VID, 0x0022, 0x0C, 1, consumer_path)
+        vendor = info(VID, 0x0022, 0xFF01, 4, vendor_path)
+        for entry in (consumer, vendor):
+            entry["product_string"] = "BOYA CastMic G30"
+        provider, _ = self.make_provider(
+            [consumer, vendor],
+            {
+                str(consumer_path): "container:mic",
+                str(vendor_path): "container:mic",
+            },
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.device_kind, DeviceKind.OTHER)
+        self.assertFalse(record.recognized)
+
+    def test_consumer_only_receiver_falls_back_to_keyboard_role(self):
+        consumer_path = b"\\\\?\\HID#VID_1234&PID_0026&MI_00#consumer"
+        vendor_path = b"\\\\?\\HID#VID_1234&PID_0026&MI_01#vendor"
+        consumer = info(VID, 0x0026, 0x0C, 1, consumer_path)
+        vendor = info(VID, 0x0026, 0xFF02, 2, vendor_path)
+        for entry in (consumer, vendor):
+            entry["product_string"] = "2.4G Wireless Receiver"
+        provider, _ = self.make_provider(
+            [consumer, vendor],
+            {
+                str(consumer_path): "container:consumer-receiver",
+                str(vendor_path): "container:consumer-receiver",
+            },
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertIs(record.device_kind, DeviceKind.KEYBOARD)
+        self.assertTrue(record.recognized)
+        self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
+
+    def test_missing_path_is_logged_with_discover_drop_fields(self):
+        valid_path = b"\\\\?\\HID#VID_1234&PID_0023&MI_00#keyboard"
+        valid = info(VID, 0x0023, 1, 6, valid_path)
+        dropped = info(VID, 0x0024, 1, 6, None)
+        dropped["container_id"] = "container:missing"
+        provider, _ = self.make_provider(
+            [valid, dropped],
+            {str(valid_path): "container:keyboard-valid"},
+        )
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="WARNING") as capture:
+            records = provider.poll(1000.0)
+        self.assertEqual(len(records), 1)
+        self.assertIs(records[0].device_kind, DeviceKind.KEYBOARD)
+        self.assertTrue(
+            any(
+                "[Discover-Drop] Reason=missing-device-path "
+                "ContainerId=container:missing VidPid=1234:0024 "
+                "UsagePage=0x0001 Usage=0x0006 Role=keyboard"
+                in line
+                for line in capture.output
+            )
+        )
+
+    def test_unresolved_pnp_mapping_falls_back_instead_of_dropping(self):
+        first_path = b"\\\\?\\HID#VID_1234&PID_0025&MI_00#keyboard-left"
+        second_path = b"\\\\?\\HID#VID_1234&PID_0025&MI_01&Col01#keyboard-right"
+        first = info(VID, 0x0025, 1, 6, first_path)
+        second = info(VID, 0x0025, 1, 6, second_path)
+        first["product_string"] = "2.4G Wireless Receiver"
+        second["product_string"] = "2.4G Wireless Receiver"
+        # Resolver only maps the first interface; the second must still be
+        # discovered through its own path/container fallback.
+        provider, _ = self.make_provider(
+            [first, second],
+            {str(first_path): "container:keyboard-partial"},
+        )
+        records = provider.poll(1000.0)
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(record.recognized for record in records))
+        self.assertTrue(all(record.device_kind is DeviceKind.KEYBOARD for record in records))
 
 
 class ProfileReadTests(HidTestCase):
@@ -575,6 +757,72 @@ class ChildInterfaceAndMigrationTests(HidTestCase):
                 for line in capture.output
             )
         )
+
+
+class CompositeReceiverDecouplingTests(HidTestCase):
+    def test_multi_role_receiver_serial_keys_do_not_collide(self):
+        entries, _ = combo_receiver_entries()
+        for entry in entries:
+            entry["serial_number"] = "SERIAL-A"
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, _ = self.make_provider(
+            entries,
+            {str(entry["path"]): group_id for entry in entries},
+        )
+        records = provider.poll(1000.0)
+        self.assertEqual(
+            {record.device_key for record in records},
+            {
+                "hid24g:sn:1234:0001:keyboard:SERIAL-A",
+                "hid24g:sn:1234:0001:mouse:SERIAL-A",
+            },
+        )
+
+    def test_removing_keyboard_profile_keeps_keyboard_and_mouse_records(self):
+        self.write_profile("mouse.json", RECEIVER_PROFILE)
+        self.write_profile("keyboard.json", COMBO_KEYBOARD_PROFILE)
+        entries, keyboard_vendor_path = combo_receiver_entries()
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, backend = self.make_provider(
+            entries,
+            {
+                str(entry["path"]): group_id
+                for entry in entries
+            },
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+        backend.feature_reports[(keyboard_vendor_path, 1)] = bytes(
+            [0x12, 0x34, 0x60] + [0] * 13
+        )
+        self.assertEqual(len(provider.poll(1000.0)), 2)
+        records = provider.poll(1002.0)
+        by_kind = {record.device_kind: record for record in records}
+        self.assertEqual(
+            set(by_kind),
+            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
+        )
+        self.assertEqual(by_kind[DeviceKind.MOUSE].battery_percent, 74)
+        self.assertEqual(by_kind[DeviceKind.KEYBOARD].battery_percent, 96)
+        self.assertTrue(all(record.recognized for record in records))
+
+        # Remove the keyboard protocol, keep the mouse protocol.  Discovery
+        # and role admission must not change: the keyboard row remains, only
+        # its battery percentage becomes unknown.
+        (self.profiles_dir / "keyboard.json").unlink()
+        records = provider.poll(1002.0, force=True)
+        by_kind = {record.device_kind: record for record in records}
+        self.assertEqual(
+            set(by_kind),
+            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
+        )
+        keyboard = by_kind[DeviceKind.KEYBOARD]
+        mouse = by_kind[DeviceKind.MOUSE]
+        self.assertTrue(keyboard.recognized)
+        self.assertIs(keyboard.connection_state, BatteryConnectionState.Connected)
+        self.assertIsNone(keyboard.battery_percent)
+        self.assertIs(keyboard.status_reason, BatteryStatusReason.NoProfile)
+        self.assertEqual(mouse.battery_percent, 74)
+        self.assertIs(mouse.status_reason, BatteryStatusReason.Ok)
 
 
 class ReadResultLoggingTests(HidTestCase):

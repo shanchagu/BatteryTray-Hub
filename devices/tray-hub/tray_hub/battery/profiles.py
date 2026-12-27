@@ -290,9 +290,14 @@ class ProfileStore:
         return self.profiles
 
     def find(
-        self, vid: int, pid: int, entries: tuple[dict, ...]
+        self,
+        vid: int,
+        pid: int,
+        entries: tuple[dict, ...],
+        *,
+        role: DeviceKind | None = None,
     ) -> BatteryProfile | None:
-        profile, _ = self.find_interface(vid, pid, entries)
+        profile, _ = self.find_interface(vid, pid, entries, role=role)
         return profile
 
     def find_interface(
@@ -300,9 +305,22 @@ class ProfileStore:
         vid: int,
         pid: int,
         entries: tuple[dict, ...],
+        *,
+        role: DeviceKind | None = None,
     ) -> tuple[BatteryProfile | None, dict | None]:
         """Return the profile and the child interface that owns its Usage."""
         for profile in self.profiles:
+            # A composite 2.4G receiver can expose mouse, keyboard and vendor
+            # collections at once.  Its role sub-groups are discovered without
+            # looking at profiles; here a role-specific profile may only attach
+            # to the matching role so one physical receiver yields one reading
+            # per role instead of duplicating the same protocol on every card.
+            if (
+                role not in (None, DeviceKind.OTHER)
+                and profile.kind
+                not in (role, DeviceKind.OTHER)
+            ):
+                continue
             for entry in entries:
                 if profile.matches_interface(entry, vid, pid):
                     return profile, entry
