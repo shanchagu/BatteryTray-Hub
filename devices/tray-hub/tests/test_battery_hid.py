@@ -456,6 +456,191 @@ class ProfileReadTests(HidTestCase):
         self.assertEqual(record.device_key, "hid24g:1234:0001:other")
 
 
+class ChildInterfaceAndMigrationTests(HidTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write_profile()
+
+    def test_profile_matches_and_reads_any_child_interface(self):
+        other_path = b"\\\\?\\HID#VID_9999&PID_0001&MI_00#other-child"
+        entries = [
+            # Deliberately put an unrelated child first.  The old group-level
+            # lookup used only this entry's VID/PID and missed the profile.
+            info(0x9999, 0x0001, 1, 2, other_path),
+            info(VID, PID_RECEIVER, 0xFF02, 1, CMD_1),
+            info(VID, PID_RECEIVER, 0xFF01, 1, IN_1),
+        ]
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, backend = self.make_provider(
+            entries,
+            {
+                str(other_path): group_id,
+                str(CMD_1): group_id,
+                str(IN_1): group_id,
+            },
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+
+        waiting = provider.poll(1000.0)[0]
+        self.assertIs(waiting.status_reason, BatteryStatusReason.Unsupported)
+        self.assertIn("等待首次读取", waiting.note)
+        state = next(iter(provider._states.values()))
+        self.assertEqual(
+            set(state.group.ChildDevicePaths),
+            {
+                other_path.decode("ascii"),
+                CMD_1.decode("ascii"),
+                IN_1.decode("ascii"),
+            },
+        )
+        self.assertEqual(state.group.UsagePage, (1, 0xFF01, 0xFF02))
+        self.assertEqual(state.group.vendor_id, VID)
+        self.assertEqual(state.group.product_id, PID_RECEIVER)
+        self.assertEqual(state.profile.id, "test-receiver")
+
+        record = provider.poll(1002.0)[0]
+        self.assertEqual(record.battery_percent, 74)
+        self.assertIs(record.status_reason, BatteryStatusReason.Ok)
+        self.assertEqual(record.device_key, "hid24g:1234:0001:mouse")
+        self.assertEqual(
+            backend.feature_sent,
+            [(CMD_1, bytes.fromhex("AA BB CC"))],
+        )
+
+    def test_logical_key_change_retries_read_immediately(self):
+        entries = receiver_entries(CMD_1, IN_1)
+        for entry in entries:
+            entry["serial_number"] = "SERIAL-A"
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, backend = self.make_provider(
+            entries,
+            {str(CMD_1): group_id, str(IN_1): group_id},
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+        self.assertEqual(provider.poll(1000.0)[0].device_key, "hid24g:sn:1234:0001:SERIAL-A")
+        self.assertEqual(provider.poll(1002.0)[0].battery_percent, 74)
+        self.assertEqual(len(backend.feature_sent), 1)
+
+        # The serial becomes a placeholder, so the LogicalKey migrates to the
+        # VID/PID/role fallback.  The old percentage/history is still valid,
+        # which must trigger TryReadBattery now instead of waiting 45 seconds.
+        for entry in entries:
+            entry["serial_number"] = "000000000000"
+        record = provider.poll(1003.0)[0]
+        self.assertEqual(record.device_key, "hid24g:1234:0001:other")
+        self.assertEqual(record.battery_percent, 74)
+        self.assertIs(record.status_reason, BatteryStatusReason.Ok)
+        self.assertEqual(len(backend.feature_sent), 2)
+
+    def test_new_usb_session_inherits_history_and_retries_immediately(self):
+        group_one = "USB\\VID_1234&PID_0001\\PORT1"
+        group_two = "USB\\VID_1234&PID_0001\\PORT2"
+        provider, backend = self.make_provider(
+            receiver_entries(CMD_1, IN_1),
+            {str(CMD_1): group_one, str(IN_1): group_one},
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+        self.assertEqual(provider.poll(1000.0)[0].battery_percent, None)
+        self.assertEqual(provider.poll(1002.0)[0].battery_percent, 74)
+        self.assertEqual(len(backend.feature_sent), 1)
+
+        provider.group_resolver.groups = {
+            str(CMD_1): group_two,
+            str(IN_1): group_two,
+        }
+        records = provider.poll(1003.0)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].battery_percent, 74)
+        self.assertTrue(records[0].session_key.endswith("PORT2"))
+        self.assertEqual(len(backend.feature_sent), 2)
+
+    def test_profile_migration_logs_immediate_match(self):
+        entries = receiver_entries(CMD_1, IN_1)
+        for entry in entries:
+            entry["serial_number"] = "SERIAL-A"
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, _ = self.make_provider(
+            entries,
+            {str(CMD_1): group_id, str(IN_1): group_id},
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+        provider.poll(1000.0)
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="INFO") as capture:
+            provider.poll(1002.0)
+        self.assertTrue(
+            any(
+                "[24G-Battery] LogicalKey=hid24g:sn:1234:0001:SERIAL-A "
+                "MatchedProfile=test-receiver ChildCount=2 ReadResult=Matched"
+                in line
+                for line in capture.output
+            )
+        )
+
+
+class ReadResultLoggingTests(HidTestCase):
+    def test_no_profile_is_logged_with_empty_profile(self):
+        entries = receiver_entries(CMD_1, IN_1)
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, _ = self.make_provider(
+            entries,
+            {str(CMD_1): group_id, str(IN_1): group_id},
+        )
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="INFO") as capture:
+            provider.poll(1000.0)
+        self.assertTrue(
+            any(
+                "[24G-Battery] LogicalKey=hid24g:1234:0001:other "
+                "MatchedProfile=- ChildCount=2 ReadResult=NoProfile"
+                in line
+                for line in capture.output
+            )
+        )
+
+    def test_matched_access_denied_and_parse_error_are_distinct(self):
+        self.write_profile()
+        group_id = "USB\\VID_1234&PID_0001\\PORT1"
+        provider, backend = self.make_provider(
+            receiver_entries(CMD_1, IN_1),
+            {str(CMD_1): group_id, str(IN_1): group_id},
+            feature_replies={CMD_1: (IN_1, [FRAME_74])},
+        )
+        provider.poll(1000.0)
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="INFO") as capture:
+            provider.poll(1002.0)
+        self.assertTrue(
+            any(
+                "MatchedProfile=test-receiver ChildCount=2 ReadResult=Matched"
+                in line
+                for line in capture.output
+            )
+        )
+
+        backend.denied.add(CMD_1)
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="INFO") as capture:
+            denied = provider.poll(1047.0)[0]
+        self.assertIs(denied.status_reason, BatteryStatusReason.Unsupported)
+        self.assertTrue(
+            any(
+                "MatchedProfile=test-receiver ChildCount=2 ReadResult=AccessDenied"
+                in line
+                for line in capture.output
+            )
+        )
+
+        backend.denied.clear()
+        backend.feature_replies[CMD_1] = (IN_1, [FRAME_OUT_OF_RANGE])
+        with self.assertLogs("BatteryTrayHub.battery.hid24g", level="INFO") as capture:
+            invalid = provider.poll(1092.0)[0]
+        self.assertIs(invalid.status_reason, BatteryStatusReason.Unsupported)
+        self.assertTrue(
+            any(
+                "MatchedProfile=test-receiver ChildCount=2 ReadResult=ParseError"
+                in line
+                for line in capture.output
+            )
+        )
+
+
 class PnpGroupingTests(unittest.TestCase):
     def test_interface_children_share_composite_usb_instance(self):
         parent = (

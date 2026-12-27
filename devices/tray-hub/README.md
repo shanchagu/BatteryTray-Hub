@@ -1,6 +1,6 @@
 # BatteryTray Hub
 
-一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.2** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
+一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.3** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库的 Hub 核心**不内置任何厂商 2.4G 电量解析分支，也不附带厂商 Profile**；仅提供通用 HID 发现 / 读写通道与外部 Profile 扩展点。未匹配规则的设备默认显示**「已连接（无电量协议）」**，这是预期降级，不是 Bug。
 
@@ -12,14 +12,15 @@
 - **原生像素图标**：大号粗体数字 + 底部状态条，支持原生 16 / 24 / 32 像素尺寸；≤15% 琥珀黄、≤10% 红色、充电亮蓝、休眠灰、无读数空轨道。
 - **经典蓝牙 HFP**：按归一化 MAC 合并蓝牙主节点、音频 Endpoint 与 Hands-Free AG 节点，只读 Windows 电量缓存。当前实测 Sony WH-CH520 为 70%。属性缺失或 HFP 节点消失时不会复用旧百分比。
 - **可选 BLE GATT**：默认不安装 `bleak`；设置 `BATTERY_HUB_BLE=1` 并安装 `requirements-ble.txt` 后，对广播 `0x180F` 的设备主动读取 `0x2A19`。
-- **通用 2.4G HID 引擎**：按 PnP ContainerId / 完整 USB 实例路径分组，支持 Feature Report、Input Report、Feature/Output 查询、Report ID、签名前缀、offset/mask/scale 和合法区间；同型号两个接收器按实例路径隔离。
+- **通用 2.4G HID 引擎**：按 PnP ContainerId / 完整 USB 实例路径分组，Profile 的 VID/PID 与目标 Usage 在每个子 HID 接口上逐一匹配并读取，支持 Feature Report、Input Report、Feature/Output 查询、Report ID、签名前缀、offset/mask/scale 和合法区间；同型号两个接收器按实例路径隔离。
 - **外部 Profile**：`profiles/*.json` 在启动和手动刷新时加载；单个文件或单条规则解析失败只隔离该项并写日志，不影响其他规则。
-- **父级聚合**：同一 ContainerId 或同一父 USB 复合节点下的 HID Collection 用并查集归并，只生成一条设备记录，不再按子接口拆卡。
+- **父级聚合**：同一 ContainerId 或同一父 USB 复合节点下的 HID Collection 用并查集归并，只生成一条设备记录，不再按子接口拆卡；聚合父节点完整保留所有子接口路径与 UsagePage 列表，Profile 匹配和电量读取不会退化成只查父 USB 节点。
 - **主列表准入**：未匹配 Profile 且无法从 HID Usage、设备友好名或角色关键字识别为鼠标 / 键盘 / 耳机 / 手柄的 HID 节点默认不进主菜单；手动开启「显示未识别设备」后才显示。关闭时仍写入启动发现日志，供排查。
 - **名称 / 角色回退**：Profile 名称 > 非泛化产品串 > Windows PnP 友好名 > 角色默认名（`2.4G 鼠标/键盘/手柄/耳机`），不会把 `USB DEVICE` 之类占位名直接展示到主菜单。
 - **统计口径**：主菜单标题的「已识别」直接取最终过滤 / 合并后的渲染列表长度；「已接入」取其中 `status∈{online,sleeping}` 的数量，不再引用可能包含隐藏设备或未合并子项的缓存计数。
 - **降级不丢设备**：未匹配规则 → `ConnectionState=Connected, BatteryPercent=null, StatusReason=NoProfile`；规则匹配但读取失败 / 数据越界 → `Connected, null, Unsupported`。UI 统一显示「已连接（无电量协议）」。
-- **热插拔与句柄**：设备接入 / 重新插入后延迟 2 秒首读，已匹配设备 45 秒兜底轮询；拔掉后清空当前值并置离线；每次 HID 查询在 `finally` 中关闭全部句柄。
+- **热插拔与句柄**：设备接入 / 重新插入后延迟 2 秒首读，已匹配设备 45 秒兜底轮询；LogicalKey 或物理会话迁移后立即重新触发一次 `TryReadBattery()`，不复用旧的“无电量协议”缓存；拔掉后清空当前值并置离线；每次 HID 查询在 `finally` 中关闭全部句柄。
+- **可区分日志**：每次 2.4G 读取输出 `[24G-Battery] LogicalKey=<key> MatchedProfile=<id|-> ChildCount=<n> ReadResult=<Matched|NoProfile|AccessDenied|ParseError>`，用于区分未匹配规则、权限不足、协议解析失败和读取成功。
 - **外部桥接 Provider**：可从程序旁 `bridges/` 目录加载用户自己的本地工具 / 服务适配器，与 HFP、HID 规则引擎和 BLE 并列注册；核心不导入厂商库。
 
 ## 2.4G HID 规则引擎负责什么
@@ -27,8 +28,8 @@
 核心代码 `tray_hub/battery/hid_24g.py` 只做通用工作：
 
 - 枚举 `GUID_DEVINTERFACE_HID`（通过 hidapi），过滤通用指针 / 手柄 / 键盘 Usage 以及厂商自定义 UsagePage ≥ `0xFF00` 的候选设备。
-- 用 Windows PnP 的复合 USB 实例路径把同一接收器的多个 HID 集合归为一组；`DeviceKey = hid24g:<VID>:<PID>:<USB 实例路径>`。
-- 根据外部 Profile 选择 target Usage，打开短生命周期 HID 句柄，按规则发送查询并读取 Feature / Input Report。
+- 用 Windows PnP 的复合 USB 实例路径把同一接收器的多个 HID 集合归为一组，并保留每个子接口的 DevicePath、UsagePage 与 Usage；`SessionKey` 记录复合 USB 实例路径。
+- 在每个子接口上匹配外部 Profile 的 VID/PID 与 target Usage，打开短生命周期 HID 句柄，按规则发送查询并读取 Feature / Input Report；不拿父 USB 节点的单一身份代替子接口。
 - 维护在线、延迟首读、轮询、断开和 `StatusReason`；不包含任何 VID、PID、报告字节或偏移量常量。
 
 它**不负责**识别加密包、生成厂商动态校验、安装驱动或调用厂商 SDK。这类能力只能通过外部桥接 Provider 对接已有工具 / 服务。
@@ -95,6 +96,7 @@
 - **LogicalKey 用于列表与持久化**：蓝牙为 `bluetooth:<归一化 MAC>`；2.4G 优先使用有效设备序列号 `hid24g:sn:<VID>:<PID>:<serial>`，没有有效序列号时退化到 `hid24g:<VID>:<PID>:<DeviceRole>`（DeviceRole 为 mouse / keyboard / gamepad / other）。占位序列号（全 0、`N/A`、重复字符等）会被判为无效。
 - **SessionKey 只作当前会话句柄键**：2.4G 的完整 USB 实例路径仍用于区分物理接收器、追踪当前句柄和插拔，但不再进入 DeviceKey / 持久化主键。
 - **换口接管**：同一 LogicalKey 的新会话在线时，旧离线记录会被原地接管并删除；同一 LogicalKey 只有**同时在线**的多个会话才允许各占一张卡片。没有在线设备时最多保留一条最近的离线历史。
+- **迁移即重试**：LogicalKey 从序列号键退化为 VID/PID/角色键、角色/Profile 变更或物理会话迁移后，若已有历史记录或外部 Profile 仍有效，立即重新触发一次 `TryReadBattery()`；旧的 `NoProfile` 缓存不能直接沿用。
 - **历史清理**：离线记录默认保留 24 小时 TTL 后自动清理；右键离线设备 →「移除离线记录」可手动删除。基础设备 ID 由 LogicalKey 推导，固定显示与提醒状态不随 USB 换口变化；只有并发在线副本才附加 Session 后缀。
 - 接入或重新插入后延迟 2 秒首读；已匹配的 HID / HFP / BLE 设备每 30–60 秒兜底，默认 45 秒；应用每 2 秒检查一次拓扑签名，插拔 / 连接变化立即刷新。
 - 未匹配 Profile 的设备不做无意义的轮询；手动刷新会重新加载 `profiles/`，因此补上规则后无需重启 Hub。
@@ -119,7 +121,7 @@ UnifiedDeviceBattery(
 
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.11.0/BatteryTrayHub-v2.0.2-win64.zip) 下载 `BatteryTrayHub-v2.0.2-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.12.0/BatteryTrayHub-v2.0.3-win64.zip) 下载 `BatteryTrayHub-v2.0.3-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
 
 运行时数据默认写在程序旁的 `data/`（不可写时退到 `%LOCALAPPDATA%\BatteryTrayHubData`）。**从 v1.x 升级到 v2.0.0：** 之前内置的双飞燕 / Compx / 飞智等 2.4G 适配已从核心移除；需要继续读取这些设备时，请按上面的契约把自己的规则放进 `profiles/`，或使用外部桥接。未提供规则时设备仍然显示，但电量为未知。
 
@@ -179,6 +181,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - 未匹配规则 / 读取失败的 2.4G 设备显示「已连接（无电量协议）」，不会显示百分比；用户需要自己补外部 Profile 或桥接。
 - 通用 HID 引擎只解析明文 Input / Feature Report 的字节与掩码，不处理加密包、动态挑战响应、需要专有驱动或厂商 SDK 的数据。
 - Profile 变更需要手动刷新触发重新加载；不会后台监视规则文件。解析失败会隔离并写日志。
+- 排查 2.4G 电量时可按 `[24G-Battery]` 过滤日志：`NoProfile` 表示没有匹配规则，`AccessDenied` 表示 HID 句柄被拒绝访问，`ParseError` 表示规则已匹配但报告未通过签名/范围/超时校验，`Matched` 表示已读到合法百分比。
 - 无 Profile 的候选 HID 设备不做电量轮询，但每 2 秒拓扑检查仍会发现插拔；有 Profile 的设备按 30–60 秒兜底。
 - HFP 缓存没有写入时间，连接中属性长期保持同一值时无法区分真实稳定电量与停止更新的缓存；HFP 节点消失、属性缺失和断开能够立即识别。
 - BLE 默认关闭，主动读取不是常驻通知；只处理广播里明确带 Battery Service UUID 的设备。

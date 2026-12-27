@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
@@ -92,6 +93,16 @@ _ROLE_DEFAULT_NAMES = {
     DeviceKind.HEADSET: "2.4G 耳机",
     DeviceKind.OTHER: "未识别 HID 设备",
 }
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+
+class ReadResult(str, Enum):
+    """Outcome of one 2.4G battery protocol attempt (also used in logs)."""
+
+    Matched = "Matched"
+    NoProfile = "NoProfile"
+    AccessDenied = "AccessDenied"
+    ParseError = "ParseError"
 
 
 def _path_text(path: bytes | str) -> str:
@@ -126,11 +137,37 @@ def _is_access_denied(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) == 5 or getattr(exc, "errno", None) == 13
 
 
-def _find_usage(entries: tuple[dict, ...], page: int, usage: int) -> dict | None:
-    for entry in entries:
-        if entry.get("usage_page") == page and entry.get("usage") == usage:
-            return entry
-    return None
+def _entry_vid_pid(
+    entry: dict, fallback_vid: int | None = None, fallback_pid: int | None = None
+) -> tuple[int | None, int | None]:
+    try:
+        vid = int(entry.get("vendor_id", entry.get("vid", fallback_vid)))
+        pid = int(entry.get("product_id", entry.get("pid", fallback_pid)))
+    except (TypeError, ValueError):
+        return None, None
+    return vid, pid
+
+
+def _find_usage(
+    entries: tuple[dict, ...],
+    page: int,
+    usage: int,
+    *,
+    vid: int | None = None,
+    pid: int | None = None,
+) -> dict | None:
+    """Find a Usage across every child interface, preferring the profile IDs."""
+    candidates = [
+        entry
+        for entry in entries
+        if entry.get("usage_page") == page and entry.get("usage") == usage
+    ]
+    if vid is not None and pid is not None:
+        for entry in candidates:
+            entry_vid, entry_pid = _entry_vid_pid(entry, vid, pid)
+            if entry_vid == vid and entry_pid == pid:
+                return entry
+    return candidates[0] if candidates else None
 
 
 def _valid_serial(raw: object) -> str:
@@ -253,6 +290,56 @@ class HidGroup:
     product_id: int
     entries: tuple[dict, ...]
 
+    # The aggregated parent keeps every child HID interface.  These read-only
+    # views make that contract explicit for diagnostics and for profile
+    # matching; they are never narrowed to a single interface.
+    @property
+    def child_device_paths(self) -> tuple[str, ...]:
+        paths: list[str] = []
+        for entry in self.entries:
+            path = _path_text(entry.get("path", ""))
+            if path and path not in paths:
+                paths.append(path)
+        return tuple(paths)
+
+    @property
+    def usage_pages(self) -> tuple[int, ...]:
+        pages: set[int] = set()
+        for entry in self.entries:
+            try:
+                pages.add(int(entry.get("usage_page", 0)))
+            except (TypeError, ValueError):
+                continue
+        return tuple(sorted(pages))
+
+    @property
+    def usage_pairs(self) -> tuple[tuple[int, int], ...]:
+        pairs: set[tuple[int, int]] = set()
+        for entry in self.entries:
+            try:
+                pairs.add(
+                    (
+                        int(entry.get("usage_page", 0)),
+                        int(entry.get("usage", 0)),
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        return tuple(sorted(pairs))
+
+    # PascalCase aliases are part of the reported parent-child contract.
+    @property
+    def ChildDevicePaths(self) -> tuple[str, ...]:  # noqa: N802
+        return self.child_device_paths
+
+    @property
+    def UsagePages(self) -> tuple[int, ...]:  # noqa: N802
+        return self.usage_pages
+
+    @property
+    def UsagePage(self) -> tuple[int, ...]:  # noqa: N802
+        return self.usage_pages
+
 
 @dataclass(frozen=True)
 class HidReading:
@@ -264,6 +351,7 @@ class HidReading:
     name: str = ""
     status_reason: BatteryStatusReason = BatteryStatusReason.Ok
     confidence: BatteryConfidence = BatteryConfidence.High
+    result: ReadResult = ReadResult.Matched
 
 
 class _ProfileHidReader:
@@ -276,7 +364,13 @@ class _ProfileHidReader:
         backend: WindowsHidApi,
         timeout: float,
     ) -> HidReading:
-        target = _find_usage(group.entries, profile.usage_page, profile.usage)
+        target = _find_usage(
+            group.entries,
+            profile.usage_page,
+            profile.usage,
+            vid=profile.vid,
+            pid=profile.pid,
+        )
         if target is None:
             return self._unsupported(
                 "", "Profile 指定的目标 Usage 不存在于当前 HID 设备"
@@ -286,7 +380,13 @@ class _ProfileHidReader:
         query = profile.query
         query_info = None
         if query is not None:
-            query_info = _find_usage(group.entries, query.usage_page, query.usage)
+            query_info = _find_usage(
+                group.entries,
+                query.usage_page,
+                query.usage,
+                vid=profile.vid,
+                pid=profile.pid,
+            )
             if query_info is None:
                 return self._unsupported(
                     source, "Profile 指定的 query Usage 不存在于当前 HID 设备"
@@ -373,7 +473,12 @@ class _ProfileHidReader:
             return self._unsupported(source, reason)
         except OSError as exc:
             if _is_access_denied(exc):
-                return self._unsupported(source, ACCESS_DENIED_NOTE, exc)
+                return self._unsupported(
+                    source,
+                    ACCESS_DENIED_NOTE,
+                    exc,
+                    result=ReadResult.AccessDenied,
+                )
             return self._unsupported(source, f"设备访问失败：{exc}", exc)
         finally:
             if query_dev is not None and query_dev is not target_dev:
@@ -382,7 +487,11 @@ class _ProfileHidReader:
 
     @staticmethod
     def _unsupported(
-        source: str, reason: str, exc: OSError | None = None
+        source: str,
+        reason: str,
+        exc: OSError | None = None,
+        *,
+        result: ReadResult = ReadResult.ParseError,
     ) -> HidReading:
         return HidReading(
             None,
@@ -392,6 +501,7 @@ class _ProfileHidReader:
             source,
             status_reason=BatteryStatusReason.Unsupported,
             confidence=BatteryConfidence.Low,
+            result=result,
         )
 
     @staticmethod
@@ -426,6 +536,7 @@ class _HidState:
     status_reason: BatteryStatusReason = BatteryStatusReason.NoProfile
     confidence: BatteryConfidence = BatteryConfidence.Low
     unavailable_logged: bool = False
+    read_result: ReadResult = ReadResult.NoProfile
 
 
 class Hid24GBatteryProvider:
@@ -557,7 +668,13 @@ class Hid24GBatteryProvider:
     @staticmethod
     def _source_path(group: HidGroup, profile: BatteryProfile | None) -> str:
         if profile is not None:
-            target = _find_usage(group.entries, profile.usage_page, profile.usage)
+            target = _find_usage(
+                group.entries,
+                profile.usage_page,
+                profile.usage,
+                vid=profile.vid,
+                pid=profile.pid,
+            )
             if target is not None:
                 return _path_text(target.get("path", ""))
         for entry in group.entries:
@@ -586,6 +703,15 @@ class Hid24GBatteryProvider:
 
         found: dict[str, tuple[HidGroup, BatteryProfile | None]] = {}
         for group_id, group_entries in grouped.items():
+            # Enumerate order is not stable.  Keep every child interface but
+            # pick the primary identity deterministically.
+            group_entries.sort(
+                key=lambda entry: (
+                    _path_text(entry.get("path", "")),
+                    str(entry.get("usage_page", "")),
+                    str(entry.get("usage", "")),
+                )
+            )
             first = group_entries[0]
             group = HidGroup(
                 group_id=group_id,
@@ -596,6 +722,27 @@ class Hid24GBatteryProvider:
             profile = self.profile_store.find(
                 group.vendor_id, group.product_id, group.entries
             )
+            if profile is not None:
+                owner = next(
+                    (
+                        entry
+                        for entry in group.entries
+                        if profile.matches_interface(
+                            entry, group.vendor_id, group.product_id
+                        )
+                    ),
+                    None,
+                )
+                if owner is not None:
+                    vendor_id, product_id = _entry_vid_pid(
+                        owner, group.vendor_id, group.product_id
+                    )
+                    if vendor_id is not None and product_id is not None:
+                        group = replace(
+                            group,
+                            vendor_id=vendor_id,
+                            product_id=product_id,
+                        )
             key = self._group_key(group.vendor_id, group.product_id, group_id)
             found[key] = (group, profile)
         return found
@@ -649,6 +796,137 @@ class Hid24GBatteryProvider:
             state.note = WAITING_NOTE
             state.unavailable_logged = False
 
+    def _log_read_result(
+        self,
+        state: _HidState,
+        profile: BatteryProfile | None,
+        result: ReadResult,
+    ) -> None:
+        """Emit the stable one-line diagnostic used to distinguish failures."""
+        self.logger.info(
+            "[24G-Battery] LogicalKey=%s MatchedProfile=%s ChildCount=%d "
+            "ReadResult=%s",
+            state.logical_key,
+            profile.id if profile is not None else "-",
+            len(state.group.entries),
+            result.value,
+        )
+
+    def try_read_battery(
+        self,
+        state: _HidState,
+        now: float,
+        now_utc: datetime | None = None,
+    ) -> ReadResult:
+        """Attempt one battery read and classify the outcome.
+
+        This is the only place that turns a profile into a percentage.  It is
+        called for scheduled reads and again after a LogicalKey/session
+        migration, so an old "no battery protocol" result is never reused.
+        """
+        now_utc = now_utc or datetime.fromtimestamp(now, tz=timezone.utc)
+        profile = state.profile
+        if not state.connected or profile is None:
+            state.percent = None
+            state.next_read_at = None
+            state.status_reason = BatteryStatusReason.NoProfile
+            state.confidence = BatteryConfidence.Low
+            state.note = NO_PROFILE_NOTE
+            state.unavailable_logged = True
+            state.read_result = ReadResult.NoProfile
+            self._log_read_result(state, profile, ReadResult.NoProfile)
+            return ReadResult.NoProfile
+
+        before = (
+            state.percent
+            if state.status_reason is BatteryStatusReason.Ok
+            else None
+        )
+        try:
+            reading = self.reader.read(
+                state.group, profile, self.backend, self.timeout
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "battery[hid24g] profile read failed key=%s source=%s reason=%s",
+                state.key,
+                state.source_node_id,
+                exc,
+            )
+            denied = isinstance(exc, OSError) and _is_access_denied(exc)
+            result = (
+                ReadResult.AccessDenied if denied else ReadResult.ParseError
+            )
+            reading = HidReading(
+                None,
+                None,
+                True,
+                f"{READ_FAILED_NOTE}：{exc}",
+                state.source_node_id,
+                status_reason=BatteryStatusReason.Unsupported,
+                confidence=BatteryConfidence.Low,
+                result=result,
+            )
+
+        state.next_read_at = now + self.fallback_interval
+        if reading.name:
+            state.name = reading.name
+        if reading.source_node_id:
+            state.source_node_id = reading.source_node_id
+        if reading.percent is not None:
+            state.percent = reading.percent
+            state.status_reason = BatteryStatusReason.Ok
+            state.confidence = reading.confidence
+            state.last_updated_utc = now_utc
+            state.note = reading.note
+            state.unavailable_logged = False
+            state.read_result = ReadResult.Matched
+            self._log_read_result(state, profile, ReadResult.Matched)
+            if before != reading.percent:
+                self.logger.info(
+                    "battery[hid24g] updated key=%s source=%s profile=%s percent=%s",
+                    state.key,
+                    state.source_node_id,
+                    profile.id,
+                    reading.percent,
+                )
+            return ReadResult.Matched
+
+        result = reading.result
+        if result is ReadResult.Matched:
+            result = ReadResult.ParseError
+        state.percent = None
+        state.status_reason = BatteryStatusReason.Unsupported
+        state.confidence = BatteryConfidence.Low
+        state.note = reading.note or f"{READ_FAILED_NOTE}：Profile 未返回有效电量"
+        state.read_result = result
+        if not state.unavailable_logged:
+            self.logger.warning(
+                "battery[hid24g] no reading key=%s source=%s profile=%s reason=%s",
+                state.key,
+                state.source_node_id,
+                profile.id,
+                state.note,
+            )
+            state.unavailable_logged = True
+        if before is not None:
+            self.logger.info(
+                "battery[hid24g] cleared stale reading key=%s source=%s",
+                state.key,
+                state.source_node_id,
+            )
+        self._log_read_result(state, profile, result)
+        return result
+
+    def TryReadBattery(
+        self,
+        state: _HidState,
+        now: float,
+        now_utc: datetime | None = None,
+    ) -> ReadResult:
+        """Compatibility alias for the documented TryReadBattery contract."""
+        return self.try_read_battery(state, now, now_utc)
+
     def poll(self, now: float, *, force: bool = False) -> list[UnifiedDeviceBattery]:
         if force:
             self.profile_store.load()
@@ -677,7 +955,9 @@ class Hid24GBatteryProvider:
             ]
 
         now_utc = datetime.fromtimestamp(now, tz=timezone.utc)
-        for key, (group, profile) in discovered.items():
+        claimed: set[str] = set()
+        for key in sorted(discovered):
+            group, profile = discovered[key]
             source = self._source_path(group, profile)
             role = self._infer_kind(group)
             name = self._display_name(group, profile, role)
@@ -685,6 +965,33 @@ class Hid24GBatteryProvider:
             recognized = profile is not None or role is not DeviceKind.OTHER
             logical_key = self._logical_key(group, role)
             previous = self._states.get(key)
+            migrated_session = False
+            if previous is None:
+                # A new USB session (for example after the receiver moved to
+                # another port) carries no state of its own.  Reuse the newest
+                # historical state with the same LogicalKey so its history is
+                # preserved and the read can be retried immediately, never
+                # leaving the migrated row stuck on "no battery protocol".
+                historical = [
+                    state
+                    for state_key, state in self._states.items()
+                    if state_key not in discovered
+                    and state_key not in claimed
+                    and state.logical_key == logical_key
+                ]
+                if historical:
+                    previous = max(
+                        historical,
+                        key=lambda state: (
+                            state.last_updated_utc or _EPOCH,
+                            state.key,
+                        ),
+                    )
+                    claimed.add(previous.key)
+                    del self._states[previous.key]
+                    previous.key = key
+                    migrated_session = True
+
             if previous is None:
                 state = _HidState(
                     key=key,
@@ -698,6 +1005,9 @@ class Hid24GBatteryProvider:
                     recognized=recognized,
                 )
                 self._schedule(state, now)
+                if profile is None:
+                    # No I/O: record the structured NoProfile reason once.
+                    self.try_read_battery(state, now, now_utc)
                 self._states[key] = state
                 self.logger.info(
                     "battery[hid24g] discovered key=%s source=%s profile=%s "
@@ -710,14 +1020,31 @@ class Hid24GBatteryProvider:
                 )
                 continue
 
-            old_profile = previous.profile.id if previous.profile is not None else None
+            old_profile_object = previous.profile
+            old_profile = (
+                old_profile_object.id
+                if old_profile_object is not None
+                else None
+            )
+            old_logical_key = previous.logical_key
             new_profile = profile.id if profile is not None else None
+            old_connected = previous.connected
+            old_source = previous.source_node_id
+            old_group_id = previous.group.group_id
             changed = (
                 old_profile != new_profile
-                or previous.source_node_id != source
-                or previous.group.group_id != group.group_id
+                or old_source != source
+                or old_group_id != group.group_id
+                or migrated_session
             )
-            was_connected = previous.connected
+            logical_migrated = old_logical_key != logical_key
+            profile_appeared = (
+                old_profile_object is None and profile is not None
+            )
+            profile_disappeared = (
+                old_profile_object is not None and profile is None
+            )
+
             previous.group = group
             previous.logical_key = logical_key
             previous.profile = profile
@@ -726,16 +1053,62 @@ class Hid24GBatteryProvider:
             previous.kind = kind
             previous.role = role
             previous.recognized = recognized
-            if not was_connected:
+            self._states[key] = previous
+
+            # The old "no protocol" cache is explicitly invalidated by any
+            # identity/profile migration.  When a profile is available the
+            # retry is due immediately; a profile-less device is reclassified
+            # and logged as NoProfile.
+            retry_now = bool(
+                profile is not None
+                and (
+                    migrated_session
+                    or logical_migrated
+                    or profile_appeared
+                )
+            )
+            if not old_connected:
                 previous.connected = True
                 self._schedule(previous, now)
-            elif changed:
+                if profile is None and (
+                    migrated_session or logical_migrated or profile_disappeared
+                ):
+                    self.try_read_battery(previous, now, now_utc)
+                elif retry_now:
+                    previous.next_read_at = now
+            elif changed or logical_migrated:
                 self._schedule(previous, now)
+                if profile is None and (
+                    profile_disappeared or migrated_session or logical_migrated
+                ):
+                    self.try_read_battery(previous, now, now_utc)
+                elif retry_now:
+                    previous.next_read_at = now
                 self.logger.info(
-                    "battery[hid24g] profile/topology changed key=%s source=%s profile=%s",
+                    "battery[hid24g] profile/topology changed key=%s "
+                    "source=%s profile=%s logical_migrated=%s "
+                    "session_migrated=%s",
                     key,
                     source,
                     new_profile or "-",
+                    logical_migrated,
+                    migrated_session,
+                )
+            elif retry_now:
+                # A migrated state may have been considered "connected" by the
+                # previous poll while its key changed underneath it.
+                previous.connected = True
+                self._schedule(previous, now)
+                previous.next_read_at = now
+
+            if migrated_session or logical_migrated:
+                self.logger.info(
+                    "battery[hid24g] identity migrated key=%s "
+                    "old_logical=%s new_logical=%s session_migrated=%s",
+                    key,
+                    old_logical_key,
+                    logical_key,
+                    migrated_session,
                 )
 
         for key, state in self._states.items():
@@ -758,67 +1131,7 @@ class Hid24GBatteryProvider:
             due = state.next_read_at is None or now >= state.next_read_at
             if not (force or due):
                 continue
-            before = state.percent if state.status_reason is BatteryStatusReason.Ok else None
-            try:
-                reading = self.reader.read(
-                    state.group, state.profile, self.backend, self.timeout
-                )
-            except Exception as exc:
-                self.logger.warning(
-                    "battery[hid24g] profile read failed key=%s source=%s reason=%s",
-                    key,
-                    state.source_node_id,
-                    exc,
-                )
-                reading = HidReading(
-                    None,
-                    None,
-                    True,
-                    f"{READ_FAILED_NOTE}：{exc}",
-                    state.source_node_id,
-                    status_reason=BatteryStatusReason.Unsupported,
-                    confidence=BatteryConfidence.Low,
-                )
-            state.next_read_at = now + self.fallback_interval
-            if reading.name:
-                state.name = reading.name
-            if reading.source_node_id:
-                state.source_node_id = reading.source_node_id
-            if reading.percent is not None:
-                state.percent = reading.percent
-                state.status_reason = BatteryStatusReason.Ok
-                state.confidence = reading.confidence
-                state.last_updated_utc = now_utc
-                state.note = reading.note
-                state.unavailable_logged = False
-                if before != reading.percent:
-                    self.logger.info(
-                        "battery[hid24g] updated key=%s source=%s profile=%s percent=%s",
-                        key,
-                        state.source_node_id,
-                        state.profile.id,
-                        reading.percent,
-                    )
-            else:
-                state.percent = None
-                state.status_reason = BatteryStatusReason.Unsupported
-                state.confidence = BatteryConfidence.Low
-                state.note = reading.note or f"{READ_FAILED_NOTE}：Profile 未返回有效电量"
-                if not state.unavailable_logged:
-                    self.logger.warning(
-                        "battery[hid24g] no reading key=%s source=%s profile=%s reason=%s",
-                        key,
-                        state.source_node_id,
-                        state.profile.id,
-                        state.note,
-                    )
-                    state.unavailable_logged = True
-                if before is not None:
-                    self.logger.info(
-                        "battery[hid24g] cleared stale reading key=%s source=%s",
-                        key,
-                        state.source_node_id,
-                    )
+            self.try_read_battery(state, now, now_utc)
 
         return [self._sample(state) for _, state in sorted(self._states.items())]
 
@@ -830,6 +1143,8 @@ class Hid24GBatteryProvider:
                         key,
                         self._source_path(group, profile),
                         profile.id if profile is not None else "",
+                        group.child_device_paths,
+                        group.usage_pairs,
                     )
                     for key, (group, profile) in self._discover().items()
                 )

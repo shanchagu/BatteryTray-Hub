@@ -122,6 +122,35 @@ class BatteryProfile:
             for entry in entries
         )
 
+    def matches_interface(
+        self,
+        entry: dict,
+        fallback_vid: int | None = None,
+        fallback_pid: int | None = None,
+    ) -> bool:
+        """Match one child HID interface, not the aggregated parent node.
+
+        A composite receiver can expose collections with different VID/PID
+        values, so the profile's identity and target Usage must both exist on
+        the *same* child interface.  Entries lacking IDs fall back to the
+        parent group's VID/PID.
+        """
+        if (
+            entry.get("usage_page") != self.usage_page
+            or entry.get("usage") != self.usage
+        ):
+            return False
+        try:
+            entry_vid = int(
+                entry.get("vendor_id", entry.get("vid", fallback_vid))
+            )
+            entry_pid = int(
+                entry.get("product_id", entry.get("pid", fallback_pid))
+            )
+        except (TypeError, ValueError):
+            return False
+        return self.vid == entry_vid and self.pid == entry_pid
+
 
 def parse_profile(data: object, *, fallback_id: str, source: str = "") -> BatteryProfile:
     if not isinstance(data, dict):
@@ -263,7 +292,18 @@ class ProfileStore:
     def find(
         self, vid: int, pid: int, entries: tuple[dict, ...]
     ) -> BatteryProfile | None:
+        profile, _ = self.find_interface(vid, pid, entries)
+        return profile
+
+    def find_interface(
+        self,
+        vid: int,
+        pid: int,
+        entries: tuple[dict, ...],
+    ) -> tuple[BatteryProfile | None, dict | None]:
+        """Return the profile and the child interface that owns its Usage."""
         for profile in self.profiles:
-            if profile.matches(vid, pid, entries):
-                return profile
-        return None
+            for entry in entries:
+                if profile.matches_interface(entry, vid, pid):
+                    return profile, entry
+        return None, None

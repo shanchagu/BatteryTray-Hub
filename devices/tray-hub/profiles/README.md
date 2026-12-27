@@ -45,6 +45,8 @@ Hub 核心不内置任何厂商 2.4G 电量协议。这里只提供通用 HID �
 
 计算出的值必须落在 `min..max`（且为 0–100）才会被接受。对于 Input Report，没有有效值或超时后输出 `Connected / BatteryPercent=null / StatusReason=Unsupported`；完全未匹配规则时输出 `Connected / null / NoProfile`。两种无电量情况在 UI 都显示「已连接（无电量协议）」。
 
+`vid` / `pid` 与 `usagePage` / `usage` 必须在同一个子 HID 接口上同时匹配。父 USB 节点聚合出的所有子接口都会被保留并逐个检查；不要只按父节点 VID/PID 或另一个接口的 Usage 来判断。`query` 的 Usage 可以在同一物理接收器的另一子接口上（例如 Feature 查询与 Input 电量分属不同 Collection）。
+
 ## 可选字段
 
 - `signature`：报告开头必须匹配的十六进制字节前缀，例如 `"06 56"`，用于区分电量报告和同一 Input 通道的其他通知。

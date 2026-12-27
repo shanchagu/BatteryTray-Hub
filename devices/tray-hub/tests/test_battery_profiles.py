@@ -151,6 +151,44 @@ class StoreTests(unittest.TestCase):
         self.write("new.json", MINIMAL)
         self.assertEqual(len(store.load()), 1)
 
+    def test_find_matches_the_same_child_interface(self):
+        self.write("mouse.json", MINIMAL)
+        store = ProfileStore(self.root)
+        store.load()
+        children = (
+            {
+                "vendor_id": 0xAAAA,
+                "product_id": 0x0001,
+                "usage_page": 0xFF00,
+                "usage": 1,
+            },
+            {
+                "vendor_id": 0x1234,
+                "product_id": 0x5678,
+                "usage_page": 0xFF00,
+                "usage": 1,
+            },
+        )
+        self.assertEqual(store.find(0xAAAA, 0x0001, children).id, "my-2g-mouse")
+
+        # The right UsagePage on one child plus the right VID/PID on another
+        # child is not a match: both must belong to the same interface.
+        split = (
+            {
+                "vendor_id": 0x1234,
+                "product_id": 0x5678,
+                "usage_page": 0xFF00,
+                "usage": 2,
+            },
+            {
+                "vendor_id": 0xAAAA,
+                "product_id": 0x0001,
+                "usage_page": 0xFF00,
+                "usage": 1,
+            },
+        )
+        self.assertIsNone(store.find(0xAAAA, 0x0001, split))
+
     def test_missing_directory_is_an_empty_store(self):
         store = ProfileStore(self.root / "missing")
         self.assertEqual(store.load(), ())
