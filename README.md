@@ -2,17 +2,17 @@
 
 在 Windows 任务栏托盘显示无线外设电量，不依赖厂商驱动或控制软件。
 
-现在统一使用 **BatteryTray Hub v1.5.0**：经典蓝牙耳机、2.4G 接收器设备和可选 BLE 设备自动发现、去重后共用一个图标，默认只显示最低电量设备，悬停查看全部明细。原来的两个独立托盘已经并入 Hub，只保留作回滚、单独使用和协议参考；新安装不再推荐单独使用它们。
+现在统一使用 **BatteryTray Hub v1.5.1**：经典蓝牙耳机、2.4G 接收器设备、飞智 Xbox 模式手柄和可选 BLE 设备自动发现、去重后共用一个图标，默认只显示最低电量设备，悬停查看全部明细。原来的两个独立托盘已经并入 Hub，只保留作回滚、单独使用和协议参考；新安装不再推荐单独使用它们。
 
 ## 工具一览
 
 | 工具 | 源码目录 | 最新 Release 安装包 | 支持设备 |
 | --- | --- | --- | --- |
-| BatteryTray Hub（统一托盘，推荐） | [`devices/tray-hub/`](devices/tray-hub/README.md) | [`BatteryTrayHub-v1.5.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.7.0/BatteryTrayHub-v1.5.0-win64.zip) | 鼠标 / 键盘 / 蓝牙耳机等统一托盘；默认最低电量优先、可慢速轮播（15 秒 / 30 秒 / 60 秒 / 5 分钟）、Tooltip 全设备明细；HFP 缓存、2.4G HID 与可选 BLE GATT 自动发现并按物理设备去重；支持多接收器、热插拔、延迟首读与 30–60 秒兜底轮询 |
+| BatteryTray Hub（统一托盘，推荐） | [`devices/tray-hub/`](devices/tray-hub/README.md) | [`BatteryTrayHub-v1.5.1-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.8.0/BatteryTrayHub-v1.5.1-win64.zip) | 鼠标 / 键盘 / 蓝牙耳机 / 飞智 Xbox 模式手柄等统一托盘；默认最低电量优先、可慢速轮播（15 秒 / 30 秒 / 60 秒 / 5 分钟）、Tooltip 全设备明细；HFP 缓存、2.4G HID 与可选 BLE GATT 自动发现并按物理设备去重；飞智手柄电量经空间站只读管道；支持多接收器、热插拔、延迟首读与 30–60 秒兜底轮询 |
 | 鼠标电量托盘（旧版独立，MouseBatteryTray v1.3.0） | [`devices/mouse-tray/`](devices/mouse-tray/README.md) | [`MouseBatteryTray-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/MouseBatteryTray-v1.3.0-win64.zip) | `1956:3031` 2.4G 接收器 / `1956:3065` USB 有线；**功能已并入 Hub** |
 | 键盘电量托盘（旧版独立，KeyboardBatteryTray v1.0.0） | [`devices/keyboard-tray/`](devices/keyboard-tray/README.md) | [`KeyboardBatteryTray-v1.0.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/KeyboardBatteryTray-v1.0.0-win64.zip) | Compx `3554:FA09` 2.4G 键盘接收器；**功能已并入 Hub** |
 
-最新 Release `v1.7.0` 提供统一托盘 **BatteryTray Hub v1.5.0**；更早的 Release 保留历史版本和两个旧版独立工具的 zip。旧版继续可用，但只用于回滚、单独运行旧鼠标/旧键盘，或对照协议。二进制不入库，源码都在仓库内。
+最新 Release `v1.8.0` 提供统一托盘 **BatteryTray Hub v1.5.1**；更早的 Release 保留历史版本和两个旧版独立工具的 zip。旧版继续可用，但只用于回滚、单独运行旧鼠标/旧键盘，或对照协议。二进制不入库，源码都在仓库内。
 
 ## 仓库结构
 
@@ -35,7 +35,7 @@
 
 ## 快速安装
 
-1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载统一托盘 [`BatteryTrayHub-v1.5.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.7.0/BatteryTrayHub-v1.5.0-win64.zip)。
+1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载统一托盘 [`BatteryTrayHub-v1.5.1-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.8.0/BatteryTrayHub-v1.5.1-win64.zip)。
 2. 解压到任意普通文件夹（桌面、`%LOCALAPPDATA%\Programs` 等）。
 3. 运行 `BatteryTrayHub.exe`；开机自启默认关闭，需要时在托盘右键菜单勾选。
 

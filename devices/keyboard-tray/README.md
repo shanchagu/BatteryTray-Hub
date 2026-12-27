@@ -1,7 +1,7 @@
 # 键盘电量托盘（KeyboardBatteryTray）v1.0.0（已并入 BatteryTray Hub）
 
 > [!IMPORTANT]
-> **本工具已并入 [BatteryTray Hub（当前 v1.5.0）](../tray-hub/README.md)。** 新用户请直接使用 Hub：统一电量层会自动发现用户已支持的 2.4G 接收器、蓝牙耳机和可选 BLE 设备。Hub 的 Compx BY 协议实现位于 `devices/tray-hub/tray_hub/battery/hid_24g.py`，旧 `providers/keyboard.py` 仅保留作协议参考；本目录仍用于回滚、单独使用和协议对照。旧版独立安装包保留在历史 Release，新安装不再推荐单独使用它。
+> **本工具已并入 [BatteryTray Hub（当前 v1.5.1）](../tray-hub/README.md)。** 新用户请直接使用 Hub：统一电量层会自动发现用户已支持的 2.4G 接收器、蓝牙耳机和可选 BLE 设备。Hub 的 Compx BY 协议实现位于 `devices/tray-hub/tray_hub/battery/hid_24g.py`，旧 `providers/keyboard.py` 仅保留作协议参考；本目录仍用于回滚、单独使用和协议对照。旧版独立安装包保留在历史 Release，新安装不再推荐单独使用它。
 
 不启动官方键盘驱动/控制软件，也能在 Windows 任务栏托盘直接看到 2.4G 无线键盘电量。托盘图标是**透明底的大号白色数字**，底部有一条约 2px 的状态色条。
 

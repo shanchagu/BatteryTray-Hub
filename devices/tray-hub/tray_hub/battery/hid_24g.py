@@ -15,6 +15,7 @@ in-flight handles; nothing is kept open between polls.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +24,13 @@ from typing import Protocol
 import hid
 
 from ..models import DeviceKind
+from .flydigi import (
+    FlydigiServiceBusy,
+    FlydigiServiceDevice,
+    FlydigiServiceError,
+    FlydigiServiceReader,
+    FlydigiServiceUnavailable,
+)
 from .models import BatteryConfidence, BatteryTransport, UnifiedDeviceBattery
 from .windows_pnp import (
     PnpNode,
@@ -145,6 +153,7 @@ class HidReading:
     name: str = ""
     access_denied: bool = False
     online_only: bool = False
+    confidence: BatteryConfidence | None = None
 
 
 class HidProtocolHandler(Protocol):
@@ -421,9 +430,162 @@ class CompxKeyboardHandler:
             _close(dev)
 
 
+class FlydigiXInputHandler:
+    """Flydigi pads that clone an Xbox 360 controller in 2.4G XInput mode.
+
+    The HID collection itself is read-only standard gamepad input.  Battery
+    data is sourced from Flydigi Space Station's local service when installed;
+    without that service the pad is still reported online with an unknown
+    percentage instead of disappearing from the Hub.
+    """
+
+    id = "flydigi-xinput"
+    vendor_id = 0x045E
+    product_ids = (0x028E,)
+    kind = DeviceKind.GAMEPAD
+    default_name = "飞智 Xbox 模式手柄"
+
+    def __init__(self, service_reader: FlydigiServiceReader | None = None) -> None:
+        self.service_reader = service_reader or FlydigiServiceReader()
+
+    @staticmethod
+    def _product_string(group: HidGroup) -> str:
+        for entry in group.entries:
+            value = str(entry.get("product_string") or "").strip()
+            if value:
+                return value
+        return ""
+
+    @staticmethod
+    def _clean_name(raw: str) -> str:
+        raw = raw.strip()
+        if raw.casefold().startswith("controller (") and raw.endswith(")"):
+            raw = raw[len("controller (") : -1].strip()
+        return raw
+
+    @classmethod
+    def _display_name(cls, group: HidGroup) -> str:
+        return cls._clean_name(cls._product_string(group)) or cls.default_name
+
+    @classmethod
+    def match(cls, group: HidGroup) -> bool:
+        if group.vendor_id != cls.vendor_id or group.product_id not in cls.product_ids:
+            return False
+        identity = " ".join(
+            [cls._product_string(group).casefold(), group.group_id.casefold()]
+        )
+        return "flydigi" in identity or "direwolf" in identity
+
+    def source_path(self, group: HidGroup) -> str:
+        if not group.entries:
+            return ""
+        return _path_text(group.entries[0].get("path", ""))
+
+    @staticmethod
+    def _normalize(value: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", value.casefold())
+
+    def _select_device(
+        self, group: HidGroup, devices: list[FlydigiServiceDevice]
+    ) -> FlydigiServiceDevice | None:
+        candidates = [
+            device
+            for device in devices
+            if device.is_connected and device.category in (0, 1)
+        ]
+        if not candidates:
+            return None
+        wanted = self._normalize(self._display_name(group))
+        for device in candidates:
+            advertised = self._normalize(device.product_name)
+            if advertised and (
+                advertised == wanted
+                or advertised in wanted
+                or wanted in advertised
+            ):
+                return device
+        same_ids = [
+            device
+            for device in candidates
+            if device.vendor_id == self.vendor_id
+            and device.product_id in self.product_ids
+        ]
+        if len(same_ids) == 1:
+            return same_ids[0]
+        if len(candidates) == 1:
+            return candidates[0]
+        return None
+
+    def _online_only(
+        self, source: str, name: str, note: str
+    ) -> HidReading:
+        return HidReading(
+            None,
+            None,
+            True,
+            note,
+            source,
+            name=name,
+            online_only=True,
+            confidence=BatteryConfidence.Low,
+        )
+
+    def read(self, group: HidGroup, backend: WindowsHidApi, timeout: float) -> HidReading:
+        source = self.source_path(group)
+        name = self._display_name(group)
+        try:
+            devices = self.service_reader.connected_devices(
+                timeout=max(0.5, min(float(timeout), 3.0))
+            )
+        except FlydigiServiceBusy as exc:
+            return self._online_only(
+                source,
+                name,
+                f"飞智手柄已连接；{exc}。请退出飞智空间站 App 后重试电量读取",
+            )
+        except FlydigiServiceUnavailable as exc:
+            return self._online_only(
+                source,
+                name,
+                "飞智手柄已连接；未检测到飞智空间站后台服务，电量不可用"
+                "（安装并运行飞智空间站后可读取）",
+            )
+        except (FlydigiServiceError, OSError) as exc:
+            return self._online_only(
+                source, name, f"飞智手柄已连接；读取飞智空间站失败：{exc}"
+            )
+        device = self._select_device(group, devices)
+        if device is None:
+            return self._online_only(
+                source,
+                name,
+                "飞智手柄已连接；飞智空间站未报告匹配的已连接设备，电量不可用",
+            )
+        percent = device.battery_percent
+        if percent is None:
+            return self._online_only(
+                source,
+                name,
+                "飞智手柄已连接；飞智空间站暂未给出可用电量档位（可能休眠）",
+            )
+        service_name = device.product_name.strip()
+        if service_name:
+            name = self._clean_name(service_name) or name
+        return HidReading(
+            percent,
+            device.charging,
+            True,
+            f"飞智空间站档位 {device.battery_level}（20% 步进）",
+            source,
+            name=name,
+            confidence=BatteryConfidence.Medium,
+        )
+
+
 DEFAULT_HANDLERS: tuple[HidProtocolHandler, ...] = (
     A4TechMouseHandler(),
     CompxKeyboardHandler(),
+    FlydigiXInputHandler(),
 )
 
 
@@ -441,6 +603,7 @@ class _HidState:
     next_read_at: float | None = None
     note: str = ""
     unavailable_logged: bool = False
+    confidence: BatteryConfidence = BatteryConfidence.High
 
 
 class Hid24GBatteryProvider:
@@ -512,7 +675,7 @@ class Hid24GBatteryProvider:
             display_name=state.name,
             transport=BatteryTransport.Dongle24G,
             battery_percent=state.percent if state.is_connected else None,
-            confidence=BatteryConfidence.High if has_reading else BatteryConfidence.Low,
+            confidence=state.confidence if has_reading else BatteryConfidence.Low,
             is_connected=state.is_connected,
             last_updated_utc=state.last_updated_utc,
             source_node_id=state.source_node_id,
@@ -631,6 +794,7 @@ class Hid24GBatteryProvider:
                 state.percent = reading.percent
                 state.charging = reading.charging
                 state.is_connected = True
+                state.confidence = reading.confidence or BatteryConfidence.High
                 state.last_updated_utc = now_utc
                 state.note = reading.note
                 state.unavailable_logged = False
@@ -645,6 +809,7 @@ class Hid24GBatteryProvider:
             else:
                 state.percent = None
                 state.charging = reading.charging if reading.online_only else None
+                state.confidence = BatteryConfidence.Low
                 # Access-denied / wired-only nodes are still physically
                 # present: expose them as online with an unknown percentage.
                 state.is_connected = bool(reading.online_only)
