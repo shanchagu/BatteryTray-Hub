@@ -132,6 +132,17 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(tracker.evaluate(make_device("mouse", 12)), [])
         self.assertEqual(tracker.evaluate(make_device("mouse", 9))[0].threshold, 10)
 
+    def test_tracker_prunes_stale_persisted_device_keys(self):
+        tracker = AlertTracker(
+            {
+                "legacy:split-keyboard": NotifyState(True, False),
+                "current:mouse": NotifyState(False, True),
+            }
+        )
+        self.assertTrue(tracker.prune({"current:mouse"}))
+        self.assertEqual(set(tracker.snapshot()), {"current:mouse"})
+        self.assertFalse(tracker.prune({"current:mouse"}))
+
 
 class ConfigAndPollTests(unittest.TestCase):
     def setUp(self):

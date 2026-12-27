@@ -47,7 +47,7 @@ Hub 核心不内置任何厂商 2.4G 电量协议。这里只提供通用 HID �
 
 `vid` / `pid` 与 `usagePage` / `usage` 必须在同一个子 HID 接口上同时匹配。父 USB 节点聚合出的所有子接口都会被保留并逐个检查；不要只按父节点 VID/PID 或另一个接口的 Usage 来判断。`query` 的 Usage 可以在同一物理接收器的另一子接口上（例如 Feature 查询与 Input 电量分属不同 Collection）。
 
-复合接收器会按 DeviceRole 拆成多条记录。角色相关的 Profile 请明确填写 `kind`（`mouse` / `keyboard` / `gamepad` / `headset`）；它只会挂到对应角色的记录上，不会让同一个接收器的鼠标和键盘卡片互相吞并。未填写 `kind`（默认 `other`）的规则仍可匹配，但在多角色接收器上应显式补充角色以避免重复命中。
+同一物理接收器只生成一条记录，合并后的角色由全部子接口统一决定。角色相关的 Profile 请明确填写 `kind`（`mouse` / `keyboard` / `gamepad` / `headset`）；它只会挂到对应角色的记录上，错误角色的规则不会接管该接收器。未填写 `kind`（默认 `other`）的规则仍可匹配，但在有明确设备的接收器上建议显式填写角色。
 
 ## 可选字段
 

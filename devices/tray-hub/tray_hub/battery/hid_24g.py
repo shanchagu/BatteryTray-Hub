@@ -182,6 +182,33 @@ def _valid_serial(raw: object) -> str:
     return text
 
 
+def _valid_container_id(raw: object) -> str:
+    """A usable DEVPKEY_Device_ContainerId (non-empty, not all zero)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    compact = (
+        text.strip("{}")
+        .replace("-", "")
+        .replace(" ", "")
+        .upper()
+    )
+    if not compact or set(compact) == {"0"}:
+        return ""
+    return text
+
+
+def _usb_parent_key(raw: object) -> str:
+    """Normalize a USB composite instance id and strip interface suffixes."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parts = text.split("\\")
+    if parts and parts[0].upper() == "USB" and len(parts) >= 2:
+        parts[1] = re.sub(r"&MI_[0-9A-F]{2}", "", parts[1], flags=re.IGNORECASE)
+    return "\\".join(parts)
+
+
 class WindowsHidApi:
     def enumerate_devices(self) -> list[dict]:
         try:
@@ -217,11 +244,12 @@ class WindowsHidGroupResolver:
             node = by_instance.get(instance_id)
             records[key] = (entry, node)
             if node is not None:
+                container_id = _valid_container_id(node.container_id)
                 entry["pnp_friendly_name"] = node.display_name
                 entry["pnp_description"] = node.description
                 entry["pnp_class"] = node.class_name
-                entry["container_id"] = node.container_id
-                entry["usb_instance_id"] = node.usb_instance_id or ""
+                entry["container_id"] = container_id
+                entry["usb_instance_id"] = _usb_parent_key(node.usb_instance_id)
 
         # Merge by EITHER the physical ContainerId OR a shared composite USB
         # parent.  Union-find also handles the transitive case where some
@@ -244,8 +272,8 @@ class WindowsHidGroupResolver:
             if node is None:
                 continue
             for attribute, value in (
-                ("container", node.container_id),
-                ("usb", node.usb_instance_id or ""),
+                ("container", _valid_container_id(node.container_id)),
+                ("usb", _usb_parent_key(node.usb_instance_id)),
             ):
                 if not value:
                     continue
@@ -262,13 +290,17 @@ class WindowsHidGroupResolver:
         group_by_root: dict[bytes, str] = {}
         for root, values in members.items():
             containers = sorted(
-                {node.container_id for _, node in values if node and node.container_id}
+                {
+                    _valid_container_id(node.container_id)
+                    for _, node in values
+                    if node and _valid_container_id(node.container_id)
+                }
             )
             usbs = sorted(
                 {
-                    node.usb_instance_id
+                    _usb_parent_key(node.usb_instance_id)
                     for _, node in values
-                    if node and node.usb_instance_id
+                    if node and _usb_parent_key(node.usb_instance_id)
                 }
             )
             if containers:
@@ -290,8 +322,6 @@ class HidGroup:
     vendor_id: int
     product_id: int
     entries: tuple[dict, ...]
-    role: DeviceKind = DeviceKind.OTHER
-    roles: tuple[DeviceKind, ...] = ()
 
     # The aggregated parent keeps every child HID interface.  These read-only
     # views make that contract explicit for diagnostics and for profile
@@ -589,11 +619,6 @@ class Hid24GBatteryProvider:
     def _logical_key(self, group: HidGroup, role: DeviceKind) -> str:
         serial = self._serial(group)
         if serial:
-            if len(group.roles) > 1:
-                return (
-                    f"hid24g:sn:{group.vendor_id:04X}:{group.product_id:04X}:"
-                    f"{role.value}:{serial}"
-                )
             return (
                 f"hid24g:sn:{group.vendor_id:04X}:{group.product_id:04X}:{serial}"
             )
@@ -728,12 +753,38 @@ class Hid24GBatteryProvider:
 
     @classmethod
     def _infer_kind(cls, group: HidGroup) -> DeviceKind:
-        if group.roles:
-            return group.role
-        roles = cls._roles_of_entries(group.entries)
+        roles: set[DeviceKind] = set()
+        for entry in group.entries:
+            usage_role = cls._entry_usage_role(entry)
+            if usage_role is not None:
+                roles.add(usage_role)
         if len(roles) == 1:
             return next(iter(roles))
+        product_roles = {
+            role
+            for role in (
+                cls._role_from_text(cls._meaningful(entry.get("product_string")))
+                for entry in group.entries
+            )
+            if role is not None
+        }
+        if len(product_roles) == 1:
+            return next(iter(product_roles))
+        friendly_roles = {
+            role
+            for role in (
+                cls._role_from_text(
+                    cls._meaningful(entry.get("pnp_friendly_name"))
+                )
+                for entry in group.entries
+            )
+            if role is not None
+        }
+        if len(friendly_roles) == 1:
+            return next(iter(friendly_roles))
         if roles == {DeviceKind.KEYBOARD, DeviceKind.MOUSE}:
+            return DeviceKind.KEYBOARD
+        if not roles and cls._consumer_keyboard_fallback(group.entries):
             return DeviceKind.KEYBOARD
         return DeviceKind.OTHER
 
@@ -786,24 +837,6 @@ class Hid24GBatteryProvider:
             )
             if target is not None:
                 return _path_text(target.get("path", ""))
-        role = group.role if group.roles else None
-        wanted_usages = {
-            DeviceKind.MOUSE: (1, 2),
-            DeviceKind.KEYBOARD: (1, 6),
-            DeviceKind.GAMEPAD: (1, 5),
-        }
-        if role in wanted_usages:
-            page, usage = wanted_usages[role]
-            for entry in group.entries:
-                if (
-                    entry.get("usage_page") == page
-                    and entry.get("usage") == usage
-                ):
-                    return _path_text(entry.get("path", ""))
-        if role is DeviceKind.HEADSET:
-            for entry in group.entries:
-                if entry.get("usage_page") == 0x0B:
-                    return _path_text(entry.get("path", ""))
         for entry in group.entries:
             if entry.get("usage_page") == 1 and entry.get("usage") in (2, 5, 6):
                 return _path_text(entry.get("path", ""))
@@ -850,7 +883,8 @@ class Hid24GBatteryProvider:
         grouped: dict[str, list[dict]] = {}
         for entry in entries:
             path = entry.get("path")
-            container_id = str(entry.get("container_id") or "")
+            container_id = _valid_container_id(entry.get("container_id"))
+            usb_parent = _usb_parent_key(entry.get("usb_instance_id"))
             role_hint = self._entry_role(entry)
             if path is None:
                 self._log_discover_drop(
@@ -866,7 +900,11 @@ class Hid24GBatteryProvider:
                 group_id = (
                     f"container:{container_id}"
                     if container_id
-                    else "path:" + _path_text(path)
+                    else (
+                        f"usb:{usb_parent}"
+                        if usb_parent
+                        else "path:" + _path_text(path)
+                    )
                 )
                 self.logger.warning(
                     "battery[hid24g] resolver missed HID interface; "
@@ -887,65 +925,54 @@ class Hid24GBatteryProvider:
                     str(entry.get("usage", "")),
                 )
             )
-            parent_entries = tuple(group_entries)
-            all_roles = self._roles_of_entries(parent_entries)
-            if not all_roles:
-                all_roles.add(DeviceKind.OTHER)
-            ordered_roles = tuple(
-                sorted(all_roles, key=lambda role: role.order)
-            )
-            multi_role = len(ordered_roles) > 1
             first = group_entries[0]
-            for role in ordered_roles:
-                # A receiver with both mouse and keyboard collections yields
-                # one stable record per role.  Every role keeps the full
-                # parent child list for profile matching and diagnostics.
-                sub_group_id = (
-                    f"{group_id}#{role.value}" if multi_role else group_id
-                )
-                group = HidGroup(
-                    group_id=sub_group_id,
-                    vendor_id=int(first.get("vendor_id", 0)),
-                    product_id=int(first.get("product_id", 0)),
-                    entries=parent_entries,
-                    role=role,
-                    roles=ordered_roles,
-                )
-                profile = self.profile_store.find(
-                    group.vendor_id,
-                    group.product_id,
-                    group.entries,
-                    role=role,
-                )
-                if profile is not None:
-                    owner = next(
-                        (
-                            entry
-                            for entry in group.entries
-                            if profile.matches_interface(
-                                entry,
-                                group.vendor_id,
-                                group.product_id,
-                            )
-                        ),
-                        None,
-                    )
-                    if owner is not None:
-                        vendor_id, product_id = _entry_vid_pid(
-                            owner, group.vendor_id, group.product_id
+            group = HidGroup(
+                group_id=group_id,
+                vendor_id=int(first.get("vendor_id", 0)),
+                product_id=int(first.get("product_id", 0)),
+                entries=tuple(group_entries),
+            )
+            kind = self._infer_kind(group)
+            # A physical receiver is exactly one record.  The kind decides
+            # which role-specific profile may attach; a wrong-kind profile
+            # (for example a mouse rule on a keyboard receiver) must not
+            # swallow the device or replace its role.  Unknown-kind groups
+            # keep the permissive legacy lookup.
+            profile = self.profile_store.find(
+                group.vendor_id,
+                group.product_id,
+                group.entries,
+                role=kind,
+            )
+            if profile is not None:
+                owner = next(
+                    (
+                        entry
+                        for entry in group.entries
+                        if profile.matches_interface(
+                            entry,
+                            group.vendor_id,
+                            group.product_id,
                         )
-                        if vendor_id is not None and product_id is not None:
-                            group = replace(
-                                group,
-                                vendor_id=vendor_id,
-                                product_id=product_id,
-                            )
-                key = self._group_key(
-                    group.vendor_id,
-                    group.product_id,
-                    sub_group_id,
+                    ),
+                    None,
                 )
-                found[key] = (group, profile)
+                if owner is not None:
+                    vendor_id, product_id = _entry_vid_pid(
+                        owner, group.vendor_id, group.product_id
+                    )
+                    if vendor_id is not None and product_id is not None:
+                        group = replace(
+                            group,
+                            vendor_id=vendor_id,
+                            product_id=product_id,
+                        )
+            key = self._group_key(
+                group.vendor_id,
+                group.product_id,
+                group_id,
+            )
+            found[key] = (group, profile)
         return found
 
     def _sample(self, state: _HidState) -> UnifiedDeviceBattery:

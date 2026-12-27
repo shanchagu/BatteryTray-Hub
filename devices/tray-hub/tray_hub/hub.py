@@ -216,6 +216,11 @@ class DeviceHub:
                     events.extend(self._alerts.evaluate(device))
 
             self._prune_offline_history_locked(now)
+            # Device rows are rebuilt from the current discovery every run.
+            # Drop alert/cache records keyed by devices that are no longer in
+            # that list (for example old role-split ids from a previous build).
+            if self._alerts.prune(set(self._devices)):
+                self.logger.info("pruned stale persisted device state")
             self._refresh_scheduler_locked(now)
             next_poll = now + next_poll_seconds(
                 list(self._devices.values()), self.config

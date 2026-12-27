@@ -239,3 +239,11 @@ class AlertTracker:
     def snapshot(self) -> dict[str, NotifyState]:
         with self._lock:
             return dict(self._states)
+
+    def prune(self, device_ids: set[str]) -> bool:
+        """Forget alert history for devices no longer in the current list."""
+        with self._lock:
+            stale = [device_id for device_id in self._states if device_id not in device_ids]
+            for device_id in stale:
+                del self._states[device_id]
+            return bool(stale)

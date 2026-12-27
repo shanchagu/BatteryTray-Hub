@@ -303,26 +303,15 @@ class NoProfileFallbackTests(HidTestCase):
             },
         )
         records = provider.poll(1000.0)
-        by_kind = {record.device_kind: record for record in records}
-        self.assertEqual(
-            set(by_kind),
-            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
-        )
-        for record in records:
-            self.assertTrue(record.recognized)
-            self.assertIsNone(record.battery_percent)
-            self.assertIs(record.connection_state, BatteryConnectionState.Connected)
-            self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
-        self.assertEqual(
-            by_kind[DeviceKind.KEYBOARD].device_key,
-            "hid24g:1234:0020:keyboard",
-        )
-        self.assertEqual(
-            by_kind[DeviceKind.MOUSE].device_key,
-            "hid24g:1234:0020:mouse",
-        )
-        self.assertTrue(by_kind[DeviceKind.KEYBOARD].session_key.endswith("#keyboard"))
-        self.assertTrue(by_kind[DeviceKind.MOUSE].session_key.endswith("#mouse"))
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertTrue(record.recognized)
+        self.assertIsNone(record.battery_percent)
+        self.assertIs(record.connection_state, BatteryConnectionState.Connected)
+        self.assertIs(record.status_reason, BatteryStatusReason.NoProfile)
+        self.assertIs(record.device_kind, DeviceKind.KEYBOARD)
+        self.assertEqual(record.device_key, "hid24g:1234:0020:keyboard")
+        self.assertFalse(record.session_key.endswith("#keyboard"))
 
     def test_keyboard_consumer_control_node_is_kept_as_fallback_role(self):
         keyboard_path = b"\\\\?\\HID#VID_1234&PID_0021&MI_00#keyboard"
@@ -413,16 +402,21 @@ class NoProfileFallbackTests(HidTestCase):
         second = info(VID, 0x0025, 1, 6, second_path)
         first["product_string"] = "2.4G Wireless Receiver"
         second["product_string"] = "2.4G Wireless Receiver"
-        # Resolver only maps the first interface; the second must still be
-        # discovered through its own path/container fallback.
+        # Resolver only maps the first interface; the second still carries the
+        # same ContainerId and must merge into the same physical record.
+        second["container_id"] = "keyboard-partial"
         provider, _ = self.make_provider(
             [first, second],
             {str(first_path): "container:keyboard-partial"},
         )
         records = provider.poll(1000.0)
-        self.assertEqual(len(records), 2)
-        self.assertTrue(all(record.recognized for record in records))
-        self.assertTrue(all(record.device_kind is DeviceKind.KEYBOARD for record in records))
+        self.assertEqual(len(records), 1)
+        self.assertTrue(records[0].recognized)
+        self.assertIs(records[0].device_kind, DeviceKind.KEYBOARD)
+        self.assertIn(
+            second_path.decode("ascii"),
+            provider._states[next(iter(provider._states))].group.ChildDevicePaths,
+        )
 
 
 class ProfileReadTests(HidTestCase):
@@ -760,7 +754,7 @@ class ChildInterfaceAndMigrationTests(HidTestCase):
 
 
 class CompositeReceiverDecouplingTests(HidTestCase):
-    def test_multi_role_receiver_serial_keys_do_not_collide(self):
+    def test_composite_receiver_keeps_one_stable_serial_key(self):
         entries, _ = combo_receiver_entries()
         for entry in entries:
             entry["serial_number"] = "SERIAL-A"
@@ -770,15 +764,13 @@ class CompositeReceiverDecouplingTests(HidTestCase):
             {str(entry["path"]): group_id for entry in entries},
         )
         records = provider.poll(1000.0)
+        self.assertEqual(len(records), 1)
         self.assertEqual(
             {record.device_key for record in records},
-            {
-                "hid24g:sn:1234:0001:keyboard:SERIAL-A",
-                "hid24g:sn:1234:0001:mouse:SERIAL-A",
-            },
+            {"hid24g:sn:1234:0001:SERIAL-A"},
         )
 
-    def test_removing_keyboard_profile_keeps_keyboard_and_mouse_records(self):
+    def test_removing_keyboard_profile_keeps_the_single_keyboard_record(self):
         self.write_profile("mouse.json", RECEIVER_PROFILE)
         self.write_profile("keyboard.json", COMBO_KEYBOARD_PROFILE)
         entries, keyboard_vendor_path = combo_receiver_entries()
@@ -794,35 +786,27 @@ class CompositeReceiverDecouplingTests(HidTestCase):
         backend.feature_reports[(keyboard_vendor_path, 1)] = bytes(
             [0x12, 0x34, 0x60] + [0] * 13
         )
-        self.assertEqual(len(provider.poll(1000.0)), 2)
+        self.assertEqual(len(provider.poll(1000.0)), 1)
         records = provider.poll(1002.0)
-        by_kind = {record.device_kind: record for record in records}
-        self.assertEqual(
-            set(by_kind),
-            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
-        )
-        self.assertEqual(by_kind[DeviceKind.MOUSE].battery_percent, 74)
-        self.assertEqual(by_kind[DeviceKind.KEYBOARD].battery_percent, 96)
-        self.assertTrue(all(record.recognized for record in records))
+        self.assertEqual(len(records), 1)
+        self.assertIs(records[0].device_kind, DeviceKind.KEYBOARD)
+        self.assertEqual(records[0].battery_percent, 96)
+        self.assertTrue(records[0].recognized)
 
         # Remove the keyboard protocol, keep the mouse protocol.  Discovery
         # and role admission must not change: the keyboard row remains, only
-        # its battery percentage becomes unknown.
+        # its battery percentage becomes unknown.  The mouse rule must not
+        # attach to this receiver just because its target Usage exists on a
+        # child interface.
         (self.profiles_dir / "keyboard.json").unlink()
         records = provider.poll(1002.0, force=True)
-        by_kind = {record.device_kind: record for record in records}
-        self.assertEqual(
-            set(by_kind),
-            {DeviceKind.KEYBOARD, DeviceKind.MOUSE},
-        )
-        keyboard = by_kind[DeviceKind.KEYBOARD]
-        mouse = by_kind[DeviceKind.MOUSE]
+        self.assertEqual(len(records), 1)
+        keyboard = records[0]
+        self.assertIs(keyboard.device_kind, DeviceKind.KEYBOARD)
         self.assertTrue(keyboard.recognized)
         self.assertIs(keyboard.connection_state, BatteryConnectionState.Connected)
         self.assertIsNone(keyboard.battery_percent)
         self.assertIs(keyboard.status_reason, BatteryStatusReason.NoProfile)
-        self.assertEqual(mouse.battery_percent, 74)
-        self.assertIs(mouse.status_reason, BatteryStatusReason.Ok)
 
 
 class ReadResultLoggingTests(HidTestCase):
@@ -945,6 +929,57 @@ class PnpGroupingTests(unittest.TestCase):
         )
         self.assertEqual(len(set(result.values())), 1)
         self.assertTrue(next(iter(result.values())).startswith("container:"))
+
+    def test_all_zero_container_id_falls_back_to_parent_usb_instance(self):
+        parent = (
+            "USB\\VID_1234&PID_0001&MI_02\\7&AAA&0&0002",
+            "USB\\VID_1234&PID_0001\\6&USB_PORT_1&0&2",
+            "USB\\ROOT_HUB30\\5&ROOT&0&0",
+        )
+        zero = "00000000-0000-0000-0000-000000000000"
+        nodes = [
+            PnpNode(
+                "HID\\VID_1234&PID_0001&MI_02\\8&CMD",
+                container_id=zero,
+                parent_chain=parent,
+            ),
+            PnpNode(
+                "HID\\VID_1234&PID_0001&MI_01&COL05\\8&INPUT",
+                container_id=zero,
+                parent_chain=parent,
+            ),
+        ]
+        resolver = WindowsHidGroupResolver(enumerator=lambda: nodes)
+        result = resolver.resolve(
+            [
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_02#8&CMD#{guid}"},
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col05#8&INPUT#{guid}"},
+            ]
+        )
+        self.assertEqual(len(set(result.values())), 1)
+        self.assertEqual(
+            next(iter(result.values())),
+            "usb:USB\\VID_1234&PID_0001\\6&USB_PORT_1&0&2",
+        )
+
+    def test_usb_fallback_strips_mi_interface_suffix(self):
+        parent = (
+            "USB\\VID_1234&PID_0001&MI_02\\7&AAA&0&0002",
+            "USB\\ROOT_HUB30\\5&ROOT&0&0",
+        )
+        node = PnpNode(
+            "HID\\VID_1234&PID_0001&MI_02\\8&CMD",
+            container_id="",
+            parent_chain=parent,
+        )
+        resolver = WindowsHidGroupResolver(enumerator=lambda: [node])
+        result = resolver.resolve(
+            [{"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_02#8&CMD#{guid}"}]
+        )
+        self.assertEqual(
+            next(iter(result.values())),
+            "usb:USB\\VID_1234&PID_0001\\7&AAA&0&0002",
+        )
 
 
 if __name__ == "__main__":
