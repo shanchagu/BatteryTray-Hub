@@ -56,7 +56,7 @@ class FakeProvider:
 class HubPollingTests(unittest.TestCase):
     def test_poll_sets_device_fields_scheduler_and_poll_timer(self):
         provider = FakeProvider([mouse(85), keyboard(12)])
-        hub = DeviceHub([provider], Config(poll_minutes=30, rotation_seconds=4))
+        hub = DeviceHub([provider], Config(poll_minutes=30))
         events = hub.poll_all(1000.0)
         self.assertEqual(provider.calls, [1000.0])
         self.assertEqual(hub.active_count(), 2)
@@ -71,7 +71,7 @@ class HubPollingTests(unittest.TestCase):
         self.assertEqual(hub.get_device("fake:mouse").status, DeviceStatus.ONLINE)
         # Turning on rotation explicitly restores the urgent long-dwell timer.
         hub.set_rotation_enabled(True, 1000.0)
-        self.assertEqual(hub.next_due(1000.0), 1008.0)
+        self.assertEqual(hub.next_due(1000.0), 1060.0)
 
     def test_second_poll_updates_values_and_rearms_after_recovery(self):
         provider = FakeProvider([mouse(85), keyboard(12)])
@@ -89,7 +89,7 @@ class HubPollingTests(unittest.TestCase):
         provider = FakeProvider([mouse(85), keyboard(12)])
         hub = DeviceHub(
             [provider],
-            Config(poll_minutes=30, rotation_seconds=4),
+            Config(poll_minutes=30),
             offline_after_seconds=600,
         )
         hub.poll_all(1000.0)
@@ -229,7 +229,9 @@ class HubControlTests(unittest.TestCase):
         self.assertEqual(self.hub.current_device().id, "fake:keyboard")
         self.assertFalse(self.hub.toggle_rotation_paused(2001.0))
         self.assertFalse(self.hub.config.rotation_paused)
-        self.hub.tick_rotation(2005.0)
+        self.hub.tick_rotation(2030.9)
+        self.assertEqual(self.hub.current_device().id, "fake:keyboard")
+        self.hub.tick_rotation(2031.0)
         self.assertEqual(self.hub.current_device().id, "fake:mouse")
 
     def test_pin_and_unpin_update_config(self):
@@ -255,9 +257,9 @@ class HubControlTests(unittest.TestCase):
             self.hub.set_poll_minutes(7)
 
     def test_rotation_interval_validates_and_updates(self):
-        self.hub.set_rotation_seconds(5, 1001.0)
-        self.assertEqual(self.hub.config.rotation_seconds, 5)
-        self.assertEqual(self.hub.scheduler.interval_seconds, 5.0)
+        self.hub.set_rotation_seconds(60, 1001.0)
+        self.assertEqual(self.hub.config.rotation_seconds, 60)
+        self.assertEqual(self.hub.scheduler.interval_seconds, 60.0)
         with self.assertRaises(ValueError):
             self.hub.set_rotation_seconds(9, 1002.0)
 

@@ -655,7 +655,7 @@ def run_selftest() -> int:
         add(f"icon render/cache FAILED: {exc!r}")
 
     try:
-        hub = DeviceHub([_DemoProvider()], Config(poll_minutes=30, rotation_seconds=4))
+        hub = DeviceHub([_DemoProvider()], Config(poll_minutes=30))
         now = 1_800_000_000.0
         events = hub.poll_all(now)
         assert hub.current_device() is not None
@@ -718,7 +718,7 @@ def run_selftest() -> int:
             cfg_path = root / "config.json"
             cfg = Config(
                 poll_minutes=60,
-                rotation_seconds=5,
+                rotation_seconds=60,
                 rotation_enabled=True,
                 rotation_paused=True,
                 pinned_device="demo:mouse",

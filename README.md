@@ -8,7 +8,7 @@
 
 | 工具 | 源码目录 | 最新 Release 安装包 | 支持设备 |
 | --- | --- | --- | --- |
-| BatteryTray Hub（统一托盘，新） | [`devices/tray-hub/`](devices/tray-hub/README.md) | 待发布（v1.2.0 源码可用） | 鼠标 + 键盘共用一个原生像素「大数字 + 状态条」托盘；默认最低电量优先、Tooltip 全设备明细；已预留耳机 / 手柄 Provider 接口，当前未内置其采集器 |
+| BatteryTray Hub（统一托盘，新） | [`devices/tray-hub/`](devices/tray-hub/README.md) | 待发布（v1.3.0 源码可用） | 鼠标 + 键盘共用一个原生像素「大数字 + 状态条」托盘；默认最低电量优先、可慢速轮播（15 秒 / 30 秒 / 60 秒 / 5 分钟）、Tooltip 全设备明细；已预留耳机 / 手柄 Provider 接口，当前未内置其采集器 |
 | 鼠标电量托盘（MouseBatteryTray v1.3.0） | [`devices/mouse-tray/`](devices/mouse-tray/README.md) | [`MouseBatteryTray-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/MouseBatteryTray-v1.3.0-win64.zip) | `1956:3031` 2.4G 接收器 / `1956:3065` USB 有线 |
 | 键盘电量托盘（KeyboardBatteryTray v1.0.0） | [`devices/keyboard-tray/`](devices/keyboard-tray/README.md) | [`KeyboardBatteryTray-v1.0.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/KeyboardBatteryTray-v1.0.0-win64.zip) | Compx `3554:FA09` 2.4G 键盘接收器 |
 

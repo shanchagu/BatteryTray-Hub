@@ -87,7 +87,6 @@ def make_stub(rotation_enabled=False):
         [FakeProvider()],
         Config(
             poll_minutes=30,
-            rotation_seconds=4,
             rotation_enabled=rotation_enabled,
         ),
     )
@@ -128,20 +127,20 @@ class SyncUiTests(unittest.TestCase):
     def test_device_switch_redraws_once_and_cached_device_reuses_image(self):
         app = make_stub(rotation_enabled=True)
         app._sync_ui()
-        app.hub.tick_rotation(1004.0)
+        app.hub.tick_rotation(1030.0)
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 2)
         self.assertEqual(app.icon_cache.builds, 2)
         self.assertIn("键盘", app.icon.title)
         keyboard_image = app.icon.icon
 
-        app.hub.tick_rotation(1008.0)  # back to mouse
+        app.hub.tick_rotation(1060.0)  # back to mouse
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 3)
         self.assertEqual(app.icon_cache.builds, 2)  # mouse image reused
         self.assertIsNot(app.icon.icon, keyboard_image)
 
-        app.hub.tick_rotation(1012.0)  # keyboard image from cache again
+        app.hub.tick_rotation(1090.0)  # keyboard image from cache again
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 4)
         self.assertEqual(app.icon_cache.builds, 2)

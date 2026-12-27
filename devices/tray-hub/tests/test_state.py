@@ -143,10 +143,11 @@ class ConfigAndPollTests(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_config_roundtrip_and_defaults(self):
+        self.assertEqual(Config().rotation_seconds, 30)
         path = self.root / "config.json"
         config = Config(
             poll_minutes=60,
-            rotation_seconds=5,
+            rotation_seconds=60,
             rotation_enabled=True,
             rotation_paused=True,
             pinned_device="mouse:a4tech-1956",
@@ -174,8 +175,24 @@ class ConfigAndPollTests(unittest.TestCase):
         )
         self.assertEqual(load_config(bad), Config(poll_minutes=15))
         self.assertFalse(load_config(bad).rotation_enabled)
+        # The old 3/4/5-second presets (including the previous 4s default)
+        # fall back to the new 30-second default.
+        for old_seconds in (3, 4, 5):
+            with self.subTest(old_seconds=old_seconds):
+                bad.write_text(
+                    json.dumps({"rotation_seconds": old_seconds}), encoding="utf-8"
+                )
+                self.assertEqual(load_config(bad).rotation_seconds, 30)
         bad.write_text("{not json", encoding="utf-8")
         self.assertEqual(load_config(bad), Config())
+
+    def test_all_new_rotation_intervals_roundtrip(self):
+        path = self.root / "config.json"
+        for seconds in (15, 30, 60, 300):
+            with self.subTest(seconds=seconds):
+                config = Config(rotation_seconds=seconds, rotation_enabled=True)
+                save_config(path, config)
+                self.assertEqual(load_config(path), config)
 
     def test_persisted_alert_state_roundtrip_and_validation(self):
         state = PersistedState(

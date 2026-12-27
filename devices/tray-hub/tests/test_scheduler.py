@@ -4,7 +4,12 @@ import math
 import unittest
 
 from tray_hub.models import Device, DeviceKind, DeviceStatus
-from tray_hub.scheduler import RotationScheduler
+from tray_hub.scheduler import (
+    DEFAULT_ROTATION_SECONDS,
+    ROTATION_CHOICES,
+    ROTATION_LABELS,
+    RotationScheduler,
+)
 
 
 def device(
@@ -34,7 +39,7 @@ HEADSET = device("headset", DeviceKind.HEADSET, 70)
 
 
 def rotation_scheduler(**kwargs) -> RotationScheduler:
-    values = {"interval_seconds": 4, "rotation_enabled": True}
+    values = {"interval_seconds": 15, "rotation_enabled": True}
     values.update(kwargs)
     return RotationScheduler(**values)
 
@@ -99,10 +104,10 @@ class LowestBatteryFocusTests(unittest.TestCase):
         scheduler.set_rotation_enabled(True, now=0.0)
         self.assertTrue(scheduler.rotation_enabled)
         self.assertEqual(scheduler.current_id, "headset")
-        self.assertEqual(scheduler.next_due(0.0), 4.0)
-        self.assertEqual(scheduler.tick(4.0), "mouse")
+        self.assertEqual(scheduler.next_due(0.0), 30.0)
+        self.assertEqual(scheduler.tick(30.0), "mouse")
 
-        scheduler.set_rotation_enabled(False, now=5.0)
+        scheduler.set_rotation_enabled(False, now=31.0)
         self.assertFalse(scheduler.rotation_enabled)
         self.assertEqual(scheduler.current_id, "headset")
         self.assertEqual(scheduler.tick(100.0), "headset")
@@ -114,7 +119,7 @@ class LowestBatteryFocusTests(unittest.TestCase):
         scheduler.set_rotation_enabled(True, now=0.0)
         self.assertFalse(scheduler.paused)
         self.assertTrue(scheduler.can_rotate)
-        self.assertEqual(scheduler.tick(4.0), "mouse")
+        self.assertEqual(scheduler.tick(30.0), "mouse")
 
     def test_pause_flag_does_not_freeze_lowest_mode(self):
         scheduler = RotationScheduler(paused=True)
@@ -136,6 +141,15 @@ class LowestBatteryFocusTests(unittest.TestCase):
 
 
 class RotationTests(unittest.TestCase):
+    def test_interval_options_and_default_are_slow_external_device_cadences(self):
+        self.assertEqual(ROTATION_CHOICES, (15, 30, 60, 300))
+        self.assertEqual(
+            ROTATION_LABELS,
+            {15: "15 秒", 30: "30 秒", 60: "60 秒", 300: "5 分钟"},
+        )
+        self.assertEqual(DEFAULT_ROTATION_SECONDS, 30)
+        self.assertEqual(RotationScheduler().interval_seconds, 30.0)
+
     def test_single_device_is_fixed_and_never_rotates(self):
         scheduler = rotation_scheduler()
         scheduler.update([MOUSE], now=0.0)
@@ -149,11 +163,11 @@ class RotationTests(unittest.TestCase):
         scheduler = rotation_scheduler()
         scheduler.update([MOUSE, KEYBOARD, HEADSET], now=0.0)
         self.assertEqual(scheduler.current_id, "mouse")
-        self.assertEqual(scheduler.tick(3.9), "mouse")
-        self.assertEqual(scheduler.tick(4.0), "keyboard")
-        self.assertEqual(scheduler.tick(7.9), "keyboard")
-        self.assertEqual(scheduler.tick(8.0), "headset")
-        self.assertEqual(scheduler.tick(12.0), "mouse")
+        self.assertEqual(scheduler.tick(14.9), "mouse")
+        self.assertEqual(scheduler.tick(15.0), "keyboard")
+        self.assertEqual(scheduler.tick(29.9), "keyboard")
+        self.assertEqual(scheduler.tick(30.0), "headset")
+        self.assertEqual(scheduler.tick(45.0), "mouse")
 
     def test_offline_and_no_reading_devices_do_not_participate(self):
         offline = Device(
@@ -191,8 +205,8 @@ class RotationTests(unittest.TestCase):
         scheduler.update([offline, sleeping_unknown, sleeping_known, MOUSE], now=0.0)
         self.assertEqual(scheduler.active_ids, ("sleeping-known", "mouse"))
         self.assertEqual(scheduler.current_id, "sleeping-known")
-        self.assertEqual(scheduler.tick(4.0), "mouse")
-        self.assertEqual(scheduler.tick(8.0), "sleeping-known")
+        self.assertEqual(scheduler.tick(15.0), "mouse")
+        self.assertEqual(scheduler.tick(30.0), "sleeping-known")
 
     def test_pause_freezes_current_and_resume_gives_a_full_interval(self):
         scheduler = rotation_scheduler()
@@ -202,8 +216,8 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(scheduler.tick(100.0), "mouse")
         self.assertEqual(scheduler.next_due(100.0), math.inf)
         scheduler.set_paused(False, now=101.0)
-        self.assertEqual(scheduler.tick(104.9), "mouse")
-        self.assertEqual(scheduler.tick(105.0), "keyboard")
+        self.assertEqual(scheduler.tick(115.9), "mouse")
+        self.assertEqual(scheduler.tick(116.0), "keyboard")
 
     def test_pin_forces_device_and_unpin_resumes_rotation(self):
         scheduler = rotation_scheduler()
@@ -215,8 +229,8 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(scheduler.next_due(100.0), math.inf)
         scheduler.set_pinned(None, now=101.0)
         self.assertEqual(scheduler.current_id, "headset")
-        self.assertEqual(scheduler.tick(104.9), "headset")
-        self.assertEqual(scheduler.tick(105.0), "mouse")
+        self.assertEqual(scheduler.tick(115.9), "headset")
+        self.assertEqual(scheduler.tick(116.0), "mouse")
 
     def test_pin_refuses_unknown_or_offline_device(self):
         scheduler = rotation_scheduler()
@@ -246,7 +260,7 @@ class RotationTests(unittest.TestCase):
         scheduler.set_pinned(None, now=3.0)
         self.assertEqual(scheduler.current_id, "mouse")
         self.assertTrue(scheduler.can_rotate)
-        self.assertEqual(scheduler.tick(7.0), "headset")
+        self.assertEqual(scheduler.tick(18.0), "headset")
 
     def test_persisted_pin_is_used_when_the_device_is_active(self):
         scheduler = rotation_scheduler(pinned_device="keyboard")
@@ -262,11 +276,11 @@ class RotationTests(unittest.TestCase):
         scheduler.update([MOUSE, low_keyboard, HEADSET], now=2.0)
         self.assertEqual(scheduler.current_id, "keyboard")  # immediate jump
         self.assertEqual(scheduler.active_ids[0], "keyboard")  # front of queue
-        self.assertEqual(scheduler.next_due(2.0), 10.0)  # 2 x 4s dwell
-        self.assertEqual(scheduler.tick(9.9), "keyboard")
-        self.assertEqual(scheduler.tick(10.0), "mouse")
-        self.assertEqual(scheduler.tick(14.0), "headset")
-        self.assertEqual(scheduler.tick(18.0), "keyboard")
+        self.assertEqual(scheduler.next_due(2.0), 32.0)  # 2 x 15s dwell
+        self.assertEqual(scheduler.tick(31.9), "keyboard")
+        self.assertEqual(scheduler.tick(32.0), "mouse")
+        self.assertEqual(scheduler.tick(47.0), "headset")
+        self.assertEqual(scheduler.tick(62.0), "keyboard")
 
     def test_multiple_urgent_devices_are_ordered_lowest_first(self):
         scheduler = rotation_scheduler()
@@ -279,29 +293,51 @@ class RotationTests(unittest.TestCase):
     def test_current_device_becoming_urgent_keeps_its_screen_time(self):
         scheduler = rotation_scheduler()
         scheduler.update([MOUSE, KEYBOARD], now=0.0)
-        scheduler.tick(4.0)
+        scheduler.tick(15.0)
         self.assertEqual(scheduler.current_id, "keyboard")
         low_keyboard = device("keyboard", DeviceKind.KEYBOARD, 12)
-        scheduler.update([MOUSE, low_keyboard], now=5.0)
+        scheduler.update([MOUSE, low_keyboard], now=16.0)
         self.assertEqual(scheduler.current_id, "keyboard")
-        self.assertEqual(scheduler.next_due(5.0), 13.0)
-        self.assertEqual(scheduler.tick(12.9), "keyboard")
-        self.assertEqual(scheduler.tick(13.0), "mouse")
+        self.assertEqual(scheduler.next_due(16.0), 46.0)
+        self.assertEqual(scheduler.tick(45.9), "keyboard")
+        self.assertEqual(scheduler.tick(46.0), "mouse")
+
+    def test_urgent_takeover_is_capped_to_one_minute_on_five_minute_rotation(self):
+        scheduler = rotation_scheduler(interval_seconds=300)
+        scheduler.update([MOUSE, KEYBOARD], now=0.0)
+        self.assertEqual(scheduler.current_id, "mouse")
+        low_keyboard = device("keyboard", DeviceKind.KEYBOARD, 12)
+        scheduler.update([MOUSE, low_keyboard], now=2.0)
+        self.assertEqual(scheduler.current_id, "keyboard")
+        self.assertEqual(scheduler.next_due(2.0), 62.0)
+        self.assertEqual(scheduler.tick(61.9), "keyboard")
+        self.assertEqual(scheduler.tick(62.0), "mouse")
+        self.assertEqual(scheduler.next_due(62.0), 362.0)
+
+    def test_pinned_device_is_not_displaced_by_urgent_preemption(self):
+        scheduler = rotation_scheduler(interval_seconds=30)
+        scheduler.update([MOUSE, KEYBOARD], now=0.0)
+        self.assertTrue(scheduler.set_pinned("mouse", now=1.0))
+        low_keyboard = device("keyboard", DeviceKind.KEYBOARD, 12)
+        scheduler.update([MOUSE, low_keyboard], now=2.0)
+        self.assertEqual(scheduler.current_id, "mouse")
+        self.assertEqual(scheduler.next_due(2.0), math.inf)
+        self.assertEqual(scheduler.tick(1000.0), "mouse")
 
     def test_charging_low_battery_is_not_urgent(self):
         scheduler = rotation_scheduler()
         charging = device("mouse", DeviceKind.MOUSE, 15, charging=True)
         scheduler.update([charging, KEYBOARD], now=0.0)
         self.assertEqual(scheduler.active_ids, ("mouse", "keyboard"))
-        self.assertEqual(scheduler.next_due(0.0), 4.0)
+        self.assertEqual(scheduler.next_due(0.0), 15.0)
 
     def test_invalid_interval_does_not_change_configured_value(self):
         scheduler = rotation_scheduler()
         with self.assertRaises(ValueError):
             scheduler.set_interval(7)
-        self.assertEqual(scheduler.interval_seconds, 4.0)
-        scheduler.set_interval(5)
-        self.assertEqual(scheduler.interval_seconds, 5.0)
+        self.assertEqual(scheduler.interval_seconds, 15.0)
+        scheduler.set_interval(60)
+        self.assertEqual(scheduler.interval_seconds, 60.0)
 
     def test_toggle_pinned_returns_application_result(self):
         scheduler = rotation_scheduler()

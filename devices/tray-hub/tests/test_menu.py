@@ -56,7 +56,7 @@ class MenuTests(unittest.TestCase):
                 obs("keyboard", DeviceKind.KEYBOARD, 80),
             ]
         )
-        self.hub = DeviceHub([self.provider], Config(poll_minutes=30, rotation_seconds=4))
+        self.hub = DeviceHub([self.provider], Config(poll_minutes=30))
         self.hub.poll_all(1000.0)
 
     def labels(self, menu):
@@ -96,6 +96,14 @@ class MenuTests(unittest.TestCase):
         items = {str(item.text): item for item in menu.items}
         self.assertTrue(items["暂停轮播"].enabled)
         self.assertTrue(items["轮播间隔"].enabled)
+        interval_items = list(items["轮播间隔"].submenu.items)
+        self.assertEqual(
+            [str(item.text) for item in interval_items],
+            ["15 秒", "30 秒", "60 秒", "5 分钟"],
+        )
+        checked = [item for item in interval_items if item.checked]
+        self.assertEqual(len(checked), 1)
+        self.assertEqual(str(checked[0].text), "30 秒")
         mode = {str(item.text): item for item in items["显示模式"].submenu.items}
         self.assertFalse(mode["最低电量优先"].checked)
         self.assertTrue(mode["轮播全部设备"].checked)
@@ -186,7 +194,7 @@ class MenuTests(unittest.TestCase):
         items["重新扫描设备"](None)
         items["退出"](None)
         rotation_items = {str(i.text): i for i in items["轮播间隔"].submenu.items}
-        rotation_items["5 秒"](None)
+        rotation_items["5 分钟"](None)
         refresh_items = {
             str(i.text): i for i in items["电量刷新间隔"].submenu.items
         }
@@ -198,7 +206,7 @@ class MenuTests(unittest.TestCase):
                 ("pause", ()),
                 ("rescan", ()),
                 ("quit", ()),
-                ("rotation", (5,)),
+                ("rotation", (300,)),
                 ("poll", (60,)),
             ],
         )
@@ -233,7 +241,7 @@ class TooltipTests(unittest.TestCase):
                 obs("keyboard", DeviceKind.KEYBOARD, 80),
             ]
         )
-        self.hub = DeviceHub([self.provider], Config(poll_minutes=30, rotation_seconds=4))
+        self.hub = DeviceHub([self.provider], Config(poll_minutes=30))
         self.hub.poll_all(1000.0)
 
     def test_basic_tooltip(self):

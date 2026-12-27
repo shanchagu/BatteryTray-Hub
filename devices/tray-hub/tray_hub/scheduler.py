@@ -8,10 +8,17 @@ from collections.abc import Iterable
 
 from .models import Device, is_rotatable, is_urgent
 
-ROTATION_CHOICES = (3, 4, 5)
-DEFAULT_ROTATION_SECONDS = 4
+ROTATION_CHOICES = (15, 30, 60, 300)
+ROTATION_LABELS = {
+    15: "15 秒",
+    30: "30 秒",
+    60: "60 秒",
+    300: "5 分钟",
+}
+DEFAULT_ROTATION_SECONDS = 30
 DEFAULT_ROTATION_ENABLED = False
 URGENT_DWELL_FACTOR = 2
+URGENT_DWELL_CAP_SECONDS = 60
 
 
 class RotationScheduler:
@@ -26,7 +33,9 @@ class RotationScheduler:
       rotates and pausing freezes the current rotation device.
     * Freshly urgent devices (<=20 %, not charging) are placed at the front and
       trigger an immediate switch while auto rotation is active.  Urgent
-      devices stay on screen for two intervals so the warning is noticeable.
+      devices stay on screen for up to two intervals, capped at one minute so
+      a 5-minute rotation slot never becomes a 10-minute low-battery takeover.
+      A pinned device always wins; it is never displaced by an urgent device.
     """
 
     def __init__(
@@ -141,8 +150,9 @@ class RotationScheduler:
 
     def _dwell_locked(self) -> float:
         current = self._active.get(self._current) if self._current else None
-        factor = URGENT_DWELL_FACTOR if current is not None and is_urgent(current) else 1
-        return self._interval * factor
+        if current is not None and is_urgent(current):
+            return min(self._interval * URGENT_DWELL_FACTOR, URGENT_DWELL_CAP_SECONDS)
+        return self._interval
 
     def update(self, devices: Iterable[Device], now: float) -> None:
         """Replace the active set and apply priority/reconciliation rules."""

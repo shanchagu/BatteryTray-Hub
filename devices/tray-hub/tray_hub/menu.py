@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import pystray
 
 from .models import Device, DeviceStatus, is_rotatable, is_urgent
-from .scheduler import ROTATION_CHOICES
+from .scheduler import ROTATION_CHOICES, ROTATION_LABELS
 from .state import POLL_CHOICES
 
 
@@ -250,7 +250,7 @@ def build_menu(
             pystray.Menu(
                 *[
                     pystray.MenuItem(
-                        f"{seconds} 秒",
+                        ROTATION_LABELS[seconds],
                         _action(actions.set_rotation_seconds, seconds),
                         checked=_checked(config.rotation_seconds == seconds),
                         radio=True,
