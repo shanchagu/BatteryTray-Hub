@@ -2,17 +2,17 @@
 
 在 Windows 任务栏托盘显示无线外设电量，不依赖厂商驱动或控制软件。
 
-现在统一使用 **BatteryTray Hub v1.3.0**：鼠标、键盘共用一个图标，默认只显示最低电量设备，悬停查看全部明细。原来的两个独立托盘已经并入 Hub，只保留作回滚、单独使用和协议参考；新安装不再推荐单独使用它们。
+现在统一使用 **BatteryTray Hub v1.4.0**：鼠标、键盘、蓝牙耳机共用一个图标，默认只显示最低电量设备，悬停查看全部明细。原来的两个独立托盘已经并入 Hub，只保留作回滚、单独使用和协议参考；新安装不再推荐单独使用它们。
 
 ## 工具一览
 
 | 工具 | 源码目录 | 最新 Release 安装包 | 支持设备 |
 | --- | --- | --- | --- |
-| BatteryTray Hub（统一托盘，推荐） | [`devices/tray-hub/`](devices/tray-hub/README.md) | [`BatteryTrayHub-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.5.0/BatteryTrayHub-v1.3.0-win64.zip) | 鼠标 + 键盘共用一个原生像素「大数字 + 状态条」托盘；默认最低电量优先、可慢速轮播（15 秒 / 30 秒 / 60 秒 / 5 分钟）、Tooltip 全设备明细；已预留耳机 / 手柄 Provider 接口，当前未内置其采集器 |
+| BatteryTray Hub（统一托盘，推荐） | [`devices/tray-hub/`](devices/tray-hub/README.md) | [`BatteryTrayHub-v1.4.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.6.0/BatteryTrayHub-v1.4.0-win64.zip) | 鼠标 + 键盘 + 蓝牙耳机共用一个原生像素「大数字 + 状态条」托盘；默认最低电量优先、可慢速轮播（15 秒 / 30 秒 / 60 秒 / 5 分钟）、Tooltip 全设备明细；蓝牙耳机读取 Windows HFP 电量缓存（WH-CH520 实测）；已预留手柄 Provider 接口 |
 | 鼠标电量托盘（旧版独立，MouseBatteryTray v1.3.0） | [`devices/mouse-tray/`](devices/mouse-tray/README.md) | [`MouseBatteryTray-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/MouseBatteryTray-v1.3.0-win64.zip) | `1956:3031` 2.4G 接收器 / `1956:3065` USB 有线；**功能已并入 Hub** |
 | 键盘电量托盘（旧版独立，KeyboardBatteryTray v1.0.0） | [`devices/keyboard-tray/`](devices/keyboard-tray/README.md) | [`KeyboardBatteryTray-v1.0.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/KeyboardBatteryTray-v1.0.0-win64.zip) | Compx `3554:FA09` 2.4G 键盘接收器；**功能已并入 Hub** |
 
-最新 Release `v1.5.0` 提供统一托盘 **BatteryTray Hub v1.3.0**；`v1.4.0` 仍保留两个旧版独立工具的 zip。旧版继续可用，但只用于回滚、单独运行旧鼠标/旧键盘，或对照协议。二进制不入库，源码都在仓库内。
+最新 Release `v1.6.0` 提供统一托盘 **BatteryTray Hub v1.4.0**；`v1.5.0` 保留 v1.3.0，`v1.4.0` 仍保留两个旧版独立工具的 zip。旧版继续可用，但只用于回滚、单独运行旧鼠标/旧键盘，或对照协议。二进制不入库，源码都在仓库内。
 
 ## 仓库结构
 
@@ -31,11 +31,11 @@
 
 - 三个工具目录都带有 `README.md`、`requirements.txt`、`build.ps1`、入口脚本、测试、工具与图标资源；两个旧工具已在各自 README 顶部标注「已并入 BatteryTray Hub」。
 - `tray-hub/tray_hub/` 放统一模型、显示调度、菜单渲染、原生图标绘制和托盘循环；`tray-hub/providers/` 放鼠标、键盘采集器和 Provider 协议。
-- 两个旧工具仍保留自己的 `app/`，Hub 不导入它们；要加耳机、手柄，只需在 `tray-hub/providers/` 写一个新采集器。旧工具不会自动退出，只用一个图标前请先退出旧版并取消旧版自启。
+- 两个旧工具仍保留自己的 `app/`，Hub 不导入它们；要加手柄，只需在 `tray-hub/providers/` 写一个新采集器。旧工具不会自动退出，只用一个图标前请先退出旧版并取消旧版自启。
 
 ## 快速安装
 
-1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载统一托盘 [`BatteryTrayHub-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.5.0/BatteryTrayHub-v1.3.0-win64.zip)。
+1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载统一托盘 [`BatteryTrayHub-v1.4.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.6.0/BatteryTrayHub-v1.4.0-win64.zip)。
 2. 解压到任意普通文件夹（桌面、`%LOCALAPPDATA%\Programs` 等）。
 3. 运行 `BatteryTrayHub.exe`；开机自启默认关闭，需要时在托盘右键菜单勾选。
 

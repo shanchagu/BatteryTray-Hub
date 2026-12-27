@@ -1,8 +1,8 @@
 # BatteryTray Hub
 
-一个托盘图标，统一显示鼠标、键盘以及以后接入的蓝牙耳机、手柄电量。
+一个托盘图标，统一显示鼠标、键盘和蓝牙耳机的电量，并为以后接入手柄预留了 Provider 接口。
 
-**BatteryTray Hub v1.3.0** 内置的是鼠标和键盘两个 Provider；耳机、手柄的采集器接口已经预留，但还没有对应硬件的协议实现。
+**BatteryTray Hub v1.4.0** 内置鼠标、键盘、蓝牙耳机三个 Provider；手柄的采集器接口已经预留，但还没有对应硬件的协议实现。
 
 原来的 `MouseBatteryTray`（鼠标）和 `KeyboardBatteryTray`（键盘）已并入本工具；它们的独立版仅保留作回滚、单独使用和协议参考，新安装无需再单独下载。
 
@@ -43,6 +43,7 @@
   - 离线超过阈值后不会永久占着图标；不会再出现幽灵条目。
 - **低电通知**：沿用旧工具的 15% / 10% 两档，各提醒一次，回充或恢复到 17% 以上才重新触发；充电中不提醒。
 - **缓存图标**：只在「显示的设备 / 电量、充电或在线状态变化」时更新 `icon.icon`；相同图标（包括切换回之前那台设备）从 LRU 缓存复用，定时轮询、暂停、无变化时不会反复创建 HICON。缓存键还包含原生尺寸，DPI 变化会重绘。
+- **蓝牙耳机（v1.4.0）**：读取 Windows 设置界面已经在用的那一个电量缓存，不另开蓝牙连接、不主动发 HFP 查询；Windows 显示 70% 时这里同步显示 70%。只把当前真正连接的耳机标为在线，之前配对但未连接的设备不会拿旧缓存冒充当前电量。
 - **自动刷新节奏**：正常按配置的 10 / 15 / 30 / 60 分钟刷新；有低电设备时最多每 5 分钟刷新；有休眠 / 离线设备时最多每 2 分钟重试。
 - **开机自启**：当前用户级 `HKCU\...\Run`，默认关闭，菜单内可勾选。
 
@@ -100,9 +101,31 @@
 
 设备子菜单里会列出：设备名、在线状态和最后在线时间、电量、连接方式、充电状态、最后更新时间、休眠 / 离线原因。
 
+## 蓝牙耳机（v1.4.0）
+
+当前实测设备是 **Sony WH-CH520**：Windows 蓝牙界面显示 70% 时，Hub 从系统属性中读到同一个 70%。测试时同机未连接的 SRS-XB100 也残留着旧的 40%，因此采集器不会只凭属性存在就报在线。
+
+### 它走的是什么协议
+
+- 这是经典蓝牙的 **HFP（Hands-Free Profile）** 电量上报，不是 2.4G 接收器的厂商 HID 协议，也不是这条链路上的 BLE GATT Battery Service。
+- 耳机通过 HFP 向 Windows 上报电量，Windows 把它缓存在 `Hands-Free AG` 设备节点的 `DEVPKEY_Bluetooth_Battery`（`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}` 属性 2）里，系统设置和蓝牙快捷开关显示的就是这个值。
+- 本实现只读 Windows 已经缓存的值，不建立蓝牙连接、不发送 HFP 命令、不主动唤醒耳机。因此系统界面能看到电量是前提；系统还没收到电量的设备，Hub 不会凭空算出来。
+- 连接状态另由 Windows Classic Bluetooth 的 `BluetoothFindFirstDevice` / `fConnected` 判断。耳机断开后，缓存值可能还在；Provider 会忽略这个旧值，并在之前见过该耳机时保留名称、把条目转为离线。
+- 连接 / 断开会在 2 秒内的拓扑检查中被发现，立即触发一次刷新；电量本身的刷新仍遵循 Hub 的「电量刷新间隔」，也可以右键「立即刷新」。
+- HFP 这个缓存值不提供充电状态，所以耳机只显示「充电状态未知」，不会出现充电条。耳机电量降到 15% / 10% 时仍会参与 Hub 的低电通知。
+
+协议依据：[Microsoft Bluetooth Accessory Guidelines](https://learn.microsoft.com/en-us/windows-hardware/design/accessory-guidelines/bluetooth-accessory-guidelines/microsoft_bluetooth_accessory_guidelines_version_1.0.pdf) 中 HFP 电量上报一节；Windows 属性键与 `Hands-Free AG` 节点由本机实测确认。
+
+### 支持范围
+
+- 通用支持：在 Windows 蓝牙界面中能看到电量、使用经典蓝牙 HFP 电量缓存的耳机。
+- 当前只适配 Classic Bluetooth HFP 的 Windows 缓存。仅通过 BLE GATT Battery Service（`0x180F` / `0x2A19`）暴露电量、Windows 属性里也没有这个缓存值的纯 BLE 耳机，尚未接入。
+- 同一台电脑连接多副此类耳机时，Provider 会按蓝牙地址分别列出；未连接过的耳机不会在启动时凭空出现。
+- 诊断探针：`tools/probe_bluetooth_battery.py` 可打印配对的 Classic 设备、HFP 电量节点和 Provider 生成的 Observation。
+
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.5.0/BatteryTrayHub-v1.3.0-win64.zip) 下载 `BatteryTrayHub-v1.3.0-win64.zip`，解压后运行 `BatteryTrayHub.exe`，托盘即出现一个图标。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.6.0/BatteryTrayHub-v1.4.0-win64.zip) 下载 `BatteryTrayHub-v1.4.0-win64.zip`，解压后运行 `BatteryTrayHub.exe`，托盘即出现一个图标。
 
 旧版 `MouseBatteryTray` / `KeyboardBatteryTray` 仍保留在仓库里，方便回滚。**Hub 不会自动关闭旧程序**；要只留下一个图标，请先在旧托盘菜单里退出旧版，并取消旧版的开机自启，再运行 Hub 并勾选 Hub 的开机自启。
 
@@ -127,9 +150,10 @@ devices/tray-hub/
 │   ├── base.py                # Provider 协议
 │   ├── mouse.py               # 1956:3031 / 1956:3065 鼠标采集器
 │   ├── keyboard.py            # 3554:FA09 键盘采集器
+│   ├── headset.py             # Windows HFP 蓝牙耳机采集器
 │   └── __init__.py            # 注册默认采集器
-├── tests/                     # 139 项单元、协议与图标测试
-├── tools/make_assets.py
+├── tests/                     # 154 项单元、协议、Windows 蓝牙与图标测试
+├── tools/make_assets.py、probe_bluetooth_battery.py
 ├── assets/app_icon.ico
 └── docs/tray-icons-preview.png、tray-font-compare.png
 ```
@@ -168,27 +192,27 @@ Device(
 
 ## 加一个新 Provider
 
-以耳机为例，在 `providers/headset.py` 里写一个类，不需要改菜单、调度或托盘代码：
+以手柄为例，在 `providers/gamepad.py` 里写一个类，不需要改菜单、调度或托盘代码：
 
 ```python
 from providers.base import ProviderInfo
 from tray_hub.models import DeviceKind, DeviceObservation
 
 
-class HeadsetProvider:
-    id = "headset"
-    info = ProviderInfo(id, "蓝牙耳机")
+class GamepadProvider:
+    id = "gamepad"
+    info = ProviderInfo(id, "无线手柄")
 
     def poll(self, now: float) -> list[DeviceObservation]:
         # 只做只读查询；把接收器 / 设备枚举结果转成 Observation。
         return [
             DeviceObservation(
-                id="headset:aa-bb-cc-dd",
-                name="我的耳机",
-                kind=DeviceKind.HEADSET,
-                percent=76,
+                id="gamepad:aa-bb-cc-dd",
+                name="我的手柄",
+                kind=DeviceKind.GAMEPAD,
+                percent=88,
                 charging=None,
-                transport="蓝牙",
+                transport="2.4G 接收器",
                 present=True,
                 note="",
             )
@@ -196,13 +220,13 @@ class HeadsetProvider:
 
     def topology_signature(self) -> tuple[object, ...]:
         # 插拔 / 配对变化时返回不同的值即可，Hub 会立即重扫。
-        return (("headset", "aa-bb-cc-dd"),)
+        return (("gamepad", "aa-bb-cc-dd"),)
 ```
 
 然后在 `providers/__init__.py` 的 `default_providers()` 里追加：
 
 ```python
-return [MouseProvider(), KeyboardProvider(), HeadsetProvider()]
+return [MouseProvider(), KeyboardProvider(), HeadsetProvider(), GamepadProvider()]
 ```
 
 要点：
@@ -234,6 +258,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | --- | --- | --- | --- | --- |
 | 双飞燕鼠标 | `1956:3031` 2.4G；`1956:3065` USB 有线 | `FF02:0001` 写 + `FF01:0001` 读，`06 56 <percent> <charging>` | 有 | 保留上次读数；10 分钟后离线 |
 | 凌豹 / Compx 键盘 | `3554:FA09` 2.4G | `FF02:0002` 报告 `0x13`、命令 `0x4A`（只读 BY） | 未知（无已证实充电位） | 0% 视为休眠；保留上次读数；10 分钟后离线 |
+| 蓝牙耳机（WH-CH520 实测） | Windows Classic Bluetooth，`Hands-Free AG` 节点 | HFP 电量缓存 `DEVPKEY_Bluetooth_Battery`；只读，不发 HFP 查询 | 未知 | 断开即离线，不采用残留缓存；上次读数保留在菜单中 |
 
 协议来源和设备限制见 [设备支持矩阵](../../docs/device-support.md) 与旧工具 README。
 
@@ -244,6 +269,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - 不做闪烁动画：亮蓝色高亮已能表达充电，并避免为动画持续重绘 HICON。
 - Windows 原生托盘菜单没有逐项自定义颜色的能力；菜单里的「标灰」是用禁用项实现的，离线设备因此不能再从该行点「立即刷新」，请用底部「重新扫描设备」。
 - 键盘的 BY 协议不提供已证实的充电位，所以键盘只显示「充电状态未知」，不会出现充电条；充电中也不会触发低电提醒。
+- 蓝牙耳机只读取 Windows HFP 缓存：充电状态未知；纯 BLE GATT 电量设备尚未支持；刷新上限取决于 Windows 收到耳机电量的时间。`DEVPKEY_Bluetooth_Battery` 在断开后可能继续保留旧值，因此 Provider 会把未连接的已知耳机判为离线，而不会把旧值当作在线读数。
 - Tooltip 受 Windows `szTip` 的 127 字符限制；设备极多时末尾会被截断，这是系统限制。
 - `100%` 会以三位数字显示并自动缩小字号；其余电量直接显示整数（如 `9`、`85`）。
 - 鼠标型号名映射来自旧工具（`0x01` 本地显示为 RM65 Ultra），不是唯一零售型号识别。
