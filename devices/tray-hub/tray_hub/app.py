@@ -224,6 +224,25 @@ def install_pystray_compat() -> None:
     safe._bth_safe = True
     win32_module.ChangeWindowMessageFilterEx = safe
 
+    # pystray ignores a failed NIM_ADD, leaving a headless process that still
+    # owns the single-instance mutex.  Surface that failure to the caller.
+    original_notify = getattr(win32_module, "Shell_NotifyIcon", None)
+    if original_notify is None or getattr(original_notify, "_bth_checked", False):
+        return
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    notify = shell32.Shell_NotifyIconW
+    notify.argtypes = original_notify.argtypes
+    notify.restype = original_notify.restype
+
+    def checked_notify(code, data):
+        result = notify(code, data)
+        if code == win32_module.NIM_ADD and not result:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result
+
+    checked_notify._bth_checked = True
+    win32_module.Shell_NotifyIcon = checked_notify
+
 
 class TrayApp:
     def __init__(
@@ -279,6 +298,7 @@ class TrayApp:
         self._last_title: str | None = None
         self._last_menu_signature: tuple[object, ...] | None = None
         self._autostart_enabled = is_autostart_enabled()
+        self.tray_failed = False
         self._alert_signature = self._make_alert_signature(persisted.alerts)
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
@@ -592,7 +612,16 @@ class TrayApp:
             # Required when a custom setup callback is passed to Icon.run().
             icon.visible = True
         except Exception:
-            self.logger.exception("showing tray icon failed")
+            self.logger.exception("showing tray icon failed; exiting")
+            self.tray_failed = True
+            self.stop_event.set()
+            self.wake_event.set()
+            try:
+                icon.stop()
+            except Exception:
+                self.logger.exception("stopping tray icon failed")
+            return
+        self.logger.info("tray icon registered")
         self.worker_thread = threading.Thread(
             target=self._worker, name="battery-hub-worker", daemon=True
         )
@@ -871,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
         app = TrayApp(data_dir, logger)
         logger.info("starting tray loop")
         app.run()
-        return 0
+        return 1 if app.tray_failed else 0
     except Exception:
         logger.exception("fatal error")
         return 1

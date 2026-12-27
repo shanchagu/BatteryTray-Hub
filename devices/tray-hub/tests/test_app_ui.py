@@ -1,6 +1,7 @@
 """The worker's UI sync must not reassign the tray icon on unchanged ticks."""
 
 import logging
+import threading
 import unittest
 
 from providers.base import ProviderInfo
@@ -184,6 +185,44 @@ class SyncUiTests(unittest.TestCase):
         for _ in range(10):
             app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 2)
+
+
+class RejectingIcon:
+    def __init__(self):
+        self.stop_calls = 0
+
+    @property
+    def visible(self):
+        return False
+
+    @visible.setter
+    def visible(self, value):
+        raise PermissionError(13, "Access denied")
+
+    def stop(self):
+        self.stop_calls += 1
+
+
+class TraySetupTests(unittest.TestCase):
+    def test_icon_registration_failure_exits_instead_of_running_headless(self):
+        app = TrayApp.__new__(TrayApp)
+        app.logger = logging.getLogger("hub-test-setup")
+        app.config = Config()
+        app.providers = []
+        app._autostart_enabled = False
+        app.tray_failed = False
+        app.stop_event = threading.Event()
+        app.wake_event = threading.Event()
+        app.worker_thread = None
+        icon = RejectingIcon()
+
+        app._setup(icon)
+
+        self.assertTrue(app.tray_failed)
+        self.assertTrue(app.stop_event.is_set())
+        self.assertTrue(app.wake_event.is_set())
+        self.assertEqual(icon.stop_calls, 1)
+        self.assertIsNone(app.worker_thread)
 
 
 if __name__ == "__main__":
