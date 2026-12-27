@@ -4,6 +4,8 @@
 
 **BatteryTray Hub v1.3.0** 内置的是鼠标和键盘两个 Provider；耳机、手柄的采集器接口已经预留，但还没有对应硬件的协议实现。
 
+原来的 `MouseBatteryTray`（鼠标）和 `KeyboardBatteryTray`（键盘）已并入本工具；它们的独立版仅保留作回滚、单独使用和协议参考，新安装无需再单独下载。
+
 ![托盘图标预览](docs/tray-icons-preview.png)
 
 ## 功能
@@ -100,7 +102,7 @@
 
 ## 安装与使用
 
-发布后可从 [Releases](https://github.com/shanchagu/OVO/releases) 下载 `BatteryTrayHub-v1.3.0-win64.zip`，解压后运行 `BatteryTrayHub.exe`，托盘即出现一个图标。如果 Releases 页还没有这个包，可按下面「开发与构建」从源码打包。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.5.0/BatteryTrayHub-v1.3.0-win64.zip) 下载 `BatteryTrayHub-v1.3.0-win64.zip`，解压后运行 `BatteryTrayHub.exe`，托盘即出现一个图标。
 
 旧版 `MouseBatteryTray` / `KeyboardBatteryTray` 仍保留在仓库里，方便回滚。**Hub 不会自动关闭旧程序**；要只留下一个图标，请先在旧托盘菜单里退出旧版，并取消旧版的开机自启，再运行 Hub 并勾选 Hub 的开机自启。
 
