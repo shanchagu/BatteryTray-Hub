@@ -1,4 +1,4 @@
-"""Pure rotation scheduler: no HID, no tray, easy to test."""
+"""Pure tray display scheduler: lowest-battery focus plus optional rotation."""
 
 from __future__ import annotations
 
@@ -10,15 +10,20 @@ from .models import Device, is_rotatable, is_urgent
 
 ROTATION_CHOICES = (3, 4, 5)
 DEFAULT_ROTATION_SECONDS = 4
+DEFAULT_ROTATION_ENABLED = False
 URGENT_DWELL_FACTOR = 2
 
 
 class RotationScheduler:
-    """Round-robin with a jump-the-queue rule for newly low batteries.
+    """Choose the tray device: lowest battery by default, rotation optional.
 
     * Only rotatable devices (connected + known percentage) participate.
-    * A pinned device or a single rotatable device never rotates.
-    * Pausing freezes the current device.
+    * Default mode follows the lowest battery that is not charging; charging
+      devices only win when every candidate is charging.  Ties use a stable
+      discovery order, so the icon does not flicker between equal readings.
+    * Enabling rotation switches to round-robin with a jump-the-queue rule for
+      newly low batteries.  A pinned device or a single rotatable device never
+      rotates and pausing freezes the current rotation device.
     * Freshly urgent devices (<=20 %, not charging) are placed at the front and
       trigger an immediate switch while auto rotation is active.  Urgent
       devices stay on screen for two intervals so the warning is noticeable.
@@ -27,6 +32,7 @@ class RotationScheduler:
     def __init__(
         self,
         interval_seconds: int = DEFAULT_ROTATION_SECONDS,
+        rotation_enabled: bool = DEFAULT_ROTATION_ENABLED,
         paused: bool = False,
         pinned_device: str | None = None,
     ) -> None:
@@ -34,6 +40,7 @@ class RotationScheduler:
             interval_seconds = DEFAULT_ROTATION_SECONDS
         self._lock = threading.RLock()
         self._interval = float(interval_seconds)
+        self._rotation_enabled = bool(rotation_enabled)
         self._paused = bool(paused)
         self._pinned = pinned_device
         self._current: str | None = None
@@ -54,6 +61,11 @@ class RotationScheduler:
     def paused(self) -> bool:
         with self._lock:
             return self._paused
+
+    @property
+    def rotation_enabled(self) -> bool:
+        with self._lock:
+            return self._rotation_enabled
 
     @property
     def pinned_device(self) -> str | None:
@@ -77,7 +89,8 @@ class RotationScheduler:
 
     def _can_rotate_locked(self) -> bool:
         return (
-            not self._paused
+            self._rotation_enabled
+            and not self._paused
             and self._pinned is None
             and len(self._order) > 1
             and self._current is not None
@@ -87,6 +100,7 @@ class RotationScheduler:
         with self._lock:
             return {
                 "interval_seconds": self._interval,
+                "rotation_enabled": self._rotation_enabled,
                 "paused": self._paused,
                 "pinned_device": self._pinned,
                 "current_id": self._current,
@@ -110,6 +124,21 @@ class RotationScheduler:
 
         return [device.id for device in sorted(active.values(), key=key)]
 
+    def _lowest_battery_id(self, active: dict[str, Device]) -> str | None:
+        """Most attention-worthy device: non-charging first, then lowest %."""
+        if not active:
+            return None
+
+        def key(device: Device) -> tuple[int, int, int]:
+            percent = device.percent if device.percent is not None else 101
+            return (
+                1 if device.charging is True else 0,
+                percent,
+                self._ensure_rank(device.id),
+            )
+
+        return min(active.values(), key=key).id
+
     def _dwell_locked(self) -> float:
         current = self._active.get(self._current) if self._current else None
         factor = URGENT_DWELL_FACTOR if current is not None and is_urgent(current) else 1
@@ -130,12 +159,18 @@ class RotationScheduler:
                 self._current = self._pinned if self._pinned in active else None
             elif not order:
                 self._current = None
+            elif not self._rotation_enabled:
+                lowest = self._lowest_battery_id(active)
+                if lowest != self._current:
+                    self._current = lowest
+                    self._last_switch = now
             elif self._current is None or self._current not in active:
                 self._current = order[0]
                 self._last_switch = now
             elif (
                 not self._paused
                 and not self._pinned
+                and self._rotation_enabled
                 and new_urgent
                 and self._current not in urgent
             ):
@@ -190,6 +225,24 @@ class RotationScheduler:
                 raise ValueError(f"rotation interval must be one of {ROTATION_CHOICES}")
             self._interval = float(value)
 
+    def set_rotation_enabled(self, enabled: bool, now: float | None = None) -> None:
+        """Switch between lowest-battery focus and full rotation."""
+        with self._lock:
+            enabled = bool(enabled)
+            self._rotation_enabled = enabled
+            self._paused = False
+            if enabled:
+                # Selecting "rotate all devices" should actually start moving;
+                # a pause left over from a previous session is cleared.
+                if self._pinned is None and (
+                    self._current is None or self._current not in self._active
+                ):
+                    self._current = self._lowest_battery_id(self._active)
+            elif self._pinned is None:
+                self._current = self._lowest_battery_id(self._active)
+            if now is not None:
+                self._last_switch = now
+
     def set_paused(self, paused: bool, now: float | None = None) -> None:
         with self._lock:
             paused = bool(paused)
@@ -223,8 +276,10 @@ class RotationScheduler:
                     self._last_switch = now
             else:
                 # Unlocking while the pinned device was offline must hand the
-                # icon back to an available device, not leave it blank.
-                if self._current is None or self._current not in self._active:
+                # icon back to the appropriate device, not leave it blank.
+                if not self._rotation_enabled:
+                    self._current = self._lowest_battery_id(self._active)
+                elif self._current is None or self._current not in self._active:
                     self._current = self._order[0] if self._order else None
                 if now is not None:
                     self._last_switch = now

@@ -147,6 +147,7 @@ class ConfigAndPollTests(unittest.TestCase):
         config = Config(
             poll_minutes=60,
             rotation_seconds=5,
+            rotation_enabled=True,
             rotation_paused=True,
             pinned_device="mouse:a4tech-1956",
         )
@@ -163,6 +164,7 @@ class ConfigAndPollTests(unittest.TestCase):
                 {
                     "poll_minutes": 15,
                     "rotation_seconds": 9,
+                    "rotation_enabled": "yes",
                     "rotation_paused": "yes",
                     "pinned_device": 42,
                     "sidebar_enabled": False,
@@ -171,6 +173,7 @@ class ConfigAndPollTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(load_config(bad), Config(poll_minutes=15))
+        self.assertFalse(load_config(bad).rotation_enabled)
         bad.write_text("{not json", encoding="utf-8")
         self.assertEqual(load_config(bad), Config())
 

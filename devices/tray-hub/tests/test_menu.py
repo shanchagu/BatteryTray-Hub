@@ -44,6 +44,10 @@ class FakeProvider:
         return tuple((o.id, o.present) for o in self.observations)
 
 
+def noop_actions() -> MenuActions:
+    return MenuActions(*([lambda *args: None] * 9))
+
+
 class MenuTests(unittest.TestCase):
     def setUp(self):
         self.provider = FakeProvider(
@@ -61,7 +65,7 @@ class MenuTests(unittest.TestCase):
     def test_top_level_lists_devices_and_controls(self):
         menu = build_menu(
             self.hub,
-            MenuActions(*([lambda *args: None] * 8)),
+            noop_actions(),
             autostart_enabled=False,
         )
         labels = self.labels(menu)
@@ -69,6 +73,7 @@ class MenuTests(unittest.TestCase):
         self.assertIn("鼠标  ·  85%  ·  2.4G 接收器", labels[1])
         self.assertIn("键盘  ·  80%  ·  2.4G 接收器", labels[2])
         self.assertIn("暂停轮播", labels)
+        self.assertIn("显示模式", labels)
         self.assertIn("轮播间隔", labels)
         self.assertIn("固定显示", labels)
         self.assertIn("电量刷新间隔", labels)
@@ -78,11 +83,27 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(menu.items[-2].enabled)
         self.assertTrue(menu.items[1].submenu is not None)
         self.assertTrue(menu.items[1].enabled)
+        items = {str(item.text): item for item in menu.items}
+        self.assertFalse(items["暂停轮播"].enabled)
+        self.assertFalse(items["轮播间隔"].enabled)
+        mode = {str(item.text): item for item in items["显示模式"].submenu.items}
+        self.assertTrue(mode["最低电量优先"].checked)
+        self.assertFalse(mode["轮播全部设备"].checked)
+
+    def test_enabling_rotation_unlocks_pause_and_interval(self):
+        self.hub.set_rotation_enabled(True, 1001.0)
+        menu = build_menu(self.hub, noop_actions(), autostart_enabled=False)
+        items = {str(item.text): item for item in menu.items}
+        self.assertTrue(items["暂停轮播"].enabled)
+        self.assertTrue(items["轮播间隔"].enabled)
+        mode = {str(item.text): item for item in items["显示模式"].submenu.items}
+        self.assertFalse(mode["最低电量优先"].checked)
+        self.assertTrue(mode["轮播全部设备"].checked)
 
     def test_device_submenu_has_details_pin_and_refresh(self):
         menu = build_menu(
             self.hub,
-            MenuActions(*([lambda *args: None] * 8)),
+            noop_actions(),
             autostart_enabled=False,
         )
         submenu = menu.items[1].submenu
@@ -104,7 +125,7 @@ class MenuTests(unittest.TestCase):
         self.hub.poll_all(1010.0)
         menu = build_menu(
             self.hub,
-            MenuActions(*([lambda *args: None] * 8)),
+            noop_actions(),
             autostart_enabled=False,
         )
         labels = self.labels(menu)
@@ -127,6 +148,9 @@ class MenuTests(unittest.TestCase):
         self.hub.set_rotation_paused(True, 1001.0)
         self.assertNotEqual(before, menu_signature(self.hub, False))
         before = menu_signature(self.hub, False)
+        self.hub.set_rotation_enabled(True, 1001.5)
+        self.assertNotEqual(before, menu_signature(self.hub, False))
+        before = menu_signature(self.hub, False)
         self.hub.set_pinned("mouse", 1002.0)
         self.assertNotEqual(before, menu_signature(self.hub, False))
         before = menu_signature(self.hub, False)
@@ -145,6 +169,7 @@ class MenuTests(unittest.TestCase):
 
         actions = MenuActions(
             toggle_pause=record("pause"),
+            set_rotation_enabled=record("mode"),
             set_rotation_seconds=record("rotation"),
             set_pinned=record("pin"),
             refresh_device=record("refresh"),
@@ -155,6 +180,8 @@ class MenuTests(unittest.TestCase):
         )
         menu = build_menu(self.hub, actions, autostart_enabled=False)
         items = {str(item.text): item for item in menu.items}
+        mode_items = {str(i.text): i for i in items["显示模式"].submenu.items}
+        mode_items["轮播全部设备"](None)
         items["暂停轮播"](None)
         items["重新扫描设备"](None)
         items["退出"](None)
@@ -167,6 +194,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
+                ("mode", (True,)),
                 ("pause", ()),
                 ("rescan", ()),
                 ("quit", ()),
@@ -211,7 +239,7 @@ class TooltipTests(unittest.TestCase):
     def test_basic_tooltip(self):
         self.assertEqual(
             tooltip_text(self.hub),
-            "当前：鼠标 85%｜共 2 台已接入",
+            "鼠标: 85% | 键盘: 80%",
         )
 
     def test_low_battery_warning(self):
@@ -219,10 +247,20 @@ class TooltipTests(unittest.TestCase):
         self.hub.poll_all(1004.0)
         self.assertEqual(
             tooltip_text(self.hub),
-            "当前：键盘 15%（低电）｜共 2 台已接入",
+            "鼠标: 85% | 键盘: 15%",
         )
 
-    def test_sleeping_marker_and_pause_suffix(self):
+    def test_charging_status_is_included(self):
+        self.provider.observations[0] = obs(
+            "mouse", DeviceKind.MOUSE, 85, charging=True
+        )
+        self.hub.poll_all(1004.0)
+        self.assertEqual(
+            tooltip_text(self.hub),
+            "鼠标: 85%（充电中） | 键盘: 80%",
+        )
+
+    def test_sleeping_marker_in_full_detail(self):
         self.provider.observations[0] = obs(
             "mouse", DeviceKind.MOUSE, None, present=True, note="鼠标休眠"
         )
@@ -236,10 +274,10 @@ class TooltipTests(unittest.TestCase):
         self.hub.poll_all(1006.0)
         self.assertEqual(
             tooltip_text(self.hub),
-            "固定：鼠标 85%（休眠，上次读数）｜共 2 台已接入",
+            "鼠标: 85%（休眠） | 键盘: 80%",
         )
         self.hub.set_rotation_paused(True, 1007.0)
-        self.assertIn("轮播已暂停", tooltip_text(self.hub))
+        self.assertNotIn("暂停", tooltip_text(self.hub))
 
     def test_pinned_offline_device_is_reported(self):
         self.hub.set_pinned("keyboard", 1001.0)
@@ -250,14 +288,35 @@ class TooltipTests(unittest.TestCase):
         self.hub.poll_all(1002.0)
         self.assertEqual(
             tooltip_text(self.hub),
-            "固定：键盘（当前离线）｜共 1 台已接入",
+            "鼠标: 85% | 键盘: 离线",
         )
 
     def test_no_devices_tooltip(self):
         self.provider.observations = []
         hub = DeviceHub([self.provider], Config())
         hub.poll_all(1000.0)
-        self.assertEqual(tooltip_text(hub), "当前：暂无在线设备｜共 0 台已接入")
+        self.assertEqual(tooltip_text(hub), "暂无设备")
+        self.assertLessEqual(len(tooltip_text(hub)), 127)
+
+    def test_all_four_device_kinds_with_statuses(self):
+        provider = FakeProvider(
+            [
+                obs("mouse", DeviceKind.MOUSE, 85),
+                obs("keyboard", DeviceKind.KEYBOARD, 91),
+                obs("headset", DeviceKind.HEADSET, 9),
+                obs("gamepad", DeviceKind.GAMEPAD, None, present=False),
+            ]
+        )
+        hub = DeviceHub([provider], Config(poll_minutes=30))
+        hub.poll_all(1000.0)
+        provider.observations[1] = obs(
+            "keyboard", DeviceKind.KEYBOARD, None, present=True, note="休眠"
+        )
+        hub.poll_all(1004.0)
+        self.assertEqual(
+            tooltip_text(hub),
+            "鼠标: 85% | 键盘: 91%（休眠） | 耳机: 9% | 手柄: 离线",
+        )
         self.assertLessEqual(len(tooltip_text(hub)), 127)
 
 

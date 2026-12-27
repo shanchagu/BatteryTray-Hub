@@ -82,8 +82,15 @@ class FakeProvider:
         return (("fake",),)
 
 
-def make_stub():
-    hub = DeviceHub([FakeProvider()], Config(poll_minutes=30, rotation_seconds=4))
+def make_stub(rotation_enabled=False):
+    hub = DeviceHub(
+        [FakeProvider()],
+        Config(
+            poll_minutes=30,
+            rotation_seconds=4,
+            rotation_enabled=rotation_enabled,
+        ),
+    )
     hub.poll_all(1000.0)
     app = TrayApp.__new__(TrayApp)
     app.logger = logging.getLogger("hub-test-ui")
@@ -119,7 +126,7 @@ class SyncUiTests(unittest.TestCase):
         self.assertGreaterEqual(app.icon_cache.hits, 20)
 
     def test_device_switch_redraws_once_and_cached_device_reuses_image(self):
-        app = make_stub()
+        app = make_stub(rotation_enabled=True)
         app._sync_ui()
         app.hub.tick_rotation(1004.0)
         app._sync_ui()
@@ -140,18 +147,44 @@ class SyncUiTests(unittest.TestCase):
         self.assertEqual(app.icon_cache.builds, 2)
         self.assertIs(app.icon.icon, keyboard_image)
 
-    def test_menu_rebuilds_on_pause_without_redrawing_icon(self):
+    def test_menu_rebuilds_on_mode_or_pause_without_redrawing_icon(self):
         app = make_stub()
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 1)
-        app.hub.set_rotation_paused(True, 1001.0)
+        app.hub.set_rotation_enabled(True, 1001.0)
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 1)
         self.assertEqual(app.icon.menu_assignments, 1)
-        self.assertIn("轮播已暂停", app.icon.title)
+        self.assertEqual(app.icon.title, "鼠标: 85% | 键盘: 80%")
+        app.hub.set_rotation_paused(True, 1002.0)
         app._sync_ui()
         self.assertEqual(app.icon.image_assignments, 1)
-        self.assertEqual(app.icon.menu_assignments, 1)
+        self.assertEqual(app.icon.menu_assignments, 2)
+        self.assertEqual(app.icon.title, "鼠标: 85% | 键盘: 80%")
+
+    def test_lowest_device_change_redraws_once(self):
+        app = make_stub()
+        app._sync_ui()
+        self.assertEqual(app.icon.image_assignments, 1)
+        # The mouse drops from 85 % to 70 %, making it the lowest device.
+        provider = app.hub.providers[0]
+        provider.observations[0] = DeviceObservation(
+            "fake:mouse",
+            "测试鼠标",
+            DeviceKind.MOUSE,
+            70,
+            False,
+            "2.4G 接收器",
+            True,
+        )
+        app.hub.poll_all(1100.0)
+        app._sync_ui()
+        self.assertEqual(app.icon.image_assignments, 2)
+        self.assertEqual(app.icon_cache.builds, 2)
+        self.assertEqual(app.icon.title, "鼠标: 70% | 键盘: 80%")
+        for _ in range(10):
+            app._sync_ui()
+        self.assertEqual(app.icon.image_assignments, 2)
 
 
 if __name__ == "__main__":

@@ -64,10 +64,14 @@ class HubPollingTests(unittest.TestCase):
         self.assertEqual(hub.current_device().id, "fake:keyboard")
         self.assertEqual(hub.scheduler.active_ids, ("fake:keyboard", "fake:mouse"))
         self.assertEqual(hub.next_poll_at, 1000.0 + 5 * 60)
-        self.assertEqual(hub.next_due(1000.0), 1000.0 + 8.0)
+        # Lowest-battery focus is steady: the next wake is the poll timer.
+        self.assertEqual(hub.next_due(1000.0), 1300.0)
         self.assertEqual([event.threshold for event in events], [15])
         self.assertEqual(hub.alert_snapshot()["fake:keyboard"], NotifyState(True, False))
         self.assertEqual(hub.get_device("fake:mouse").status, DeviceStatus.ONLINE)
+        # Turning on rotation explicitly restores the urgent long-dwell timer.
+        hub.set_rotation_enabled(True, 1000.0)
+        self.assertEqual(hub.next_due(1000.0), 1008.0)
 
     def test_second_poll_updates_values_and_rearms_after_recovery(self):
         provider = FakeProvider([mouse(85), keyboard(12)])
@@ -119,7 +123,9 @@ class HubPollingTests(unittest.TestCase):
         hub.poll_all(1000.0)
         provider.observations = [mouse(85), keyboard(None, note="休眠")]
         hub.poll_all(1004.0)
-        self.assertEqual(hub.current_device().id, "fake:mouse")
+        # Keyboard's cached 80 % is still the lowest reading, but it is stale.
+        self.assertEqual(hub.current_device().id, "fake:keyboard")
+        self.assertEqual(hub.get_device("fake:keyboard").status, DeviceStatus.SLEEPING)
         provider.observations = [mouse(85), keyboard(79)]
         hub.poll_all(1008.0)
         self.assertEqual(hub.get_device("fake:keyboard").status, DeviceStatus.ONLINE)
@@ -199,7 +205,7 @@ class HubPollingTests(unittest.TestCase):
             ["fake:mouse", "second:headset"],
         )
         self.assertEqual(hub.active_count(), 2)
-        self.assertEqual(hub.current_device().id, "fake:mouse")
+        self.assertEqual(hub.current_device().id, "second:headset")
         self.assertEqual(hub.next_poll_at, 1000.0 + 30 * 60)
 
     def test_initial_empty_hub_polls_again_quickly(self):
@@ -216,28 +222,30 @@ class HubControlTests(unittest.TestCase):
         self.hub.poll_all(1000.0)
 
     def test_pause_and_resume(self):
+        self.hub.set_rotation_enabled(True, 1000.0)
         self.hub.set_rotation_paused(True, 1001.0)
         self.assertTrue(self.hub.config.rotation_paused)
         self.hub.tick_rotation(2000.0)
-        self.assertEqual(self.hub.current_device().id, "fake:mouse")
+        self.assertEqual(self.hub.current_device().id, "fake:keyboard")
         self.assertFalse(self.hub.toggle_rotation_paused(2001.0))
         self.assertFalse(self.hub.config.rotation_paused)
         self.hub.tick_rotation(2005.0)
-        self.assertEqual(self.hub.current_device().id, "fake:keyboard")
+        self.assertEqual(self.hub.current_device().id, "fake:mouse")
 
     def test_pin_and_unpin_update_config(self):
-        self.assertTrue(self.hub.set_pinned("fake:keyboard", 1001.0))
-        self.assertEqual(self.hub.config.pinned_device, "fake:keyboard")
         self.assertEqual(self.hub.current_device().id, "fake:keyboard")
+        self.assertTrue(self.hub.set_pinned("fake:mouse", 1001.0))
+        self.assertEqual(self.hub.config.pinned_device, "fake:mouse")
+        self.assertEqual(self.hub.current_device().id, "fake:mouse")
         self.hub.tick_rotation(5000.0)
-        self.assertEqual(self.hub.current_device().id, "fake:keyboard")
+        self.assertEqual(self.hub.current_device().id, "fake:mouse")
         self.assertFalse(self.hub.set_pinned("no-such-device", 5001.0))
-        self.assertEqual(self.hub.config.pinned_device, "fake:keyboard")
-        self.assertTrue(self.hub.toggle_pinned("fake:keyboard", 5002.0))
+        self.assertEqual(self.hub.config.pinned_device, "fake:mouse")
+        self.assertTrue(self.hub.toggle_pinned("fake:mouse", 5002.0))
         self.assertIsNone(self.hub.config.pinned_device)
         self.assertEqual(self.hub.current_device().id, "fake:keyboard")
         self.hub.tick_rotation(5006.0)
-        self.assertEqual(self.hub.current_device().id, "fake:mouse")
+        self.assertEqual(self.hub.current_device().id, "fake:keyboard")
 
     def test_poll_interval_change_wakes_immediately(self):
         self.hub.set_poll_minutes(60)

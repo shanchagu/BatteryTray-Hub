@@ -2,13 +2,13 @@
 
 在 Windows 任务栏托盘显示无线外设电量，不依赖厂商驱动或控制软件。
 
-现在推荐使用 **BatteryTray Hub**：鼠标、键盘共用一个图标轮播；两个旧版独立托盘仍保留，方便回滚或单独使用。
+现在推荐使用 **BatteryTray Hub**：鼠标、键盘共用一个图标，默认只显示最低电量设备，悬停查看全部明细；两个旧版独立托盘仍保留，方便回滚或单独使用。
 
 ## 工具一览
 
 | 工具 | 源码目录 | 最新 Release 安装包 | 支持设备 |
 | --- | --- | --- | --- |
-| BatteryTray Hub（统一托盘，新） | [`devices/tray-hub/`](devices/tray-hub/README.md) | 待发布（v1.0.0 源码可用） | 鼠标 + 键盘共用一个托盘；已预留耳机 / 手柄 Provider 接口，当前未内置其采集器 |
+| BatteryTray Hub（统一托盘，新） | [`devices/tray-hub/`](devices/tray-hub/README.md) | 待发布（v1.1.0 源码可用） | 鼠标 + 键盘共用一个原生像素托盘；默认最低电量优先、Tooltip 全设备明细；已预留耳机 / 手柄 Provider 接口，当前未内置其采集器 |
 | 鼠标电量托盘（MouseBatteryTray v1.3.0） | [`devices/mouse-tray/`](devices/mouse-tray/README.md) | [`MouseBatteryTray-v1.3.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/MouseBatteryTray-v1.3.0-win64.zip) | `1956:3031` 2.4G 接收器 / `1956:3065` USB 有线 |
 | 键盘电量托盘（KeyboardBatteryTray v1.0.0） | [`devices/keyboard-tray/`](devices/keyboard-tray/README.md) | [`KeyboardBatteryTray-v1.0.0-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.4.0/KeyboardBatteryTray-v1.0.0-win64.zip) | Compx `3554:FA09` 2.4G 键盘接收器 |
 
@@ -30,7 +30,7 @@
 ```
 
 - 三个工具目录都各自带有 `README.md`、`requirements.txt`、`build.ps1`、入口脚本、测试、工具与图标资源，分别构建、互不依赖。
-- `tray-hub/tray_hub/` 放统一模型、轮播调度、菜单渲染、图标缓存和托盘循环；`tray-hub/providers/` 放鼠标、键盘采集器和 Provider 协议。
+- `tray-hub/tray_hub/` 放统一模型、显示调度、菜单渲染、原生图标绘制和托盘循环；`tray-hub/providers/` 放鼠标、键盘采集器和 Provider 协议。
 - 两个旧工具仍保留自己的 `app/`，Hub 不导入它们；要加耳机、手柄，只需在 `tray-hub/providers/` 写一个新采集器。旧工具不会自动退出，只用一个图标前请先退出旧版并取消旧版自启。
 
 ## 快速安装

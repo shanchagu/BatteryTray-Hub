@@ -11,6 +11,7 @@ from typing import Any
 
 from .models import Device, DeviceStatus, is_urgent
 from .scheduler import (
+    DEFAULT_ROTATION_ENABLED,
     DEFAULT_ROTATION_SECONDS,
     ROTATION_CHOICES,
 )
@@ -29,6 +30,7 @@ REARM_LEVEL = 17
 class Config:
     poll_minutes: int = DEFAULT_POLL_MINUTES
     rotation_seconds: int = DEFAULT_ROTATION_SECONDS
+    rotation_enabled: bool = DEFAULT_ROTATION_ENABLED
     rotation_paused: bool = False
     pinned_device: str | None = None
 
@@ -85,6 +87,7 @@ def load_config(path: Path) -> Config:
     return Config(
         poll_minutes=poll_minutes,
         rotation_seconds=rotation_seconds,
+        rotation_enabled=_as_bool(data.get("rotation_enabled")),
         rotation_paused=_as_bool(data.get("rotation_paused")),
         pinned_device=pinned,
     )
@@ -103,6 +106,7 @@ def save_config(path: Path, config: Config) -> None:
         {
             "poll_minutes": config.poll_minutes,
             "rotation_seconds": config.rotation_seconds,
+            "rotation_enabled": config.rotation_enabled,
             "rotation_paused": config.rotation_paused,
             "pinned_device": config.pinned_device,
         },

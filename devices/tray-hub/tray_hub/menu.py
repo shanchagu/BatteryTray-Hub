@@ -76,37 +76,27 @@ def device_detail_lines(device: Device) -> list[str]:
 
 
 def tooltip_text(hub: object) -> str:
-    """Short hover summary (Windows tray tooltips are capped at 127 chars)."""
-    current = hub.current_device()  # type: ignore[attr-defined]
-    active = hub.active_count()  # type: ignore[attr-defined]
-    pinned = hub.scheduler.pinned_device  # type: ignore[attr-defined]
-    paused = hub.config.rotation_paused  # type: ignore[attr-defined]
+    """Full per-device hover detail, e.g. ``鼠标: 85% | 键盘: 91% | 耳机: 9%``.
 
-    if current is None:
-        if pinned is not None:
-            device = hub.get_device(pinned)  # type: ignore[attr-defined]
-            label = device.kind.label if device else "设备"
-            text = f"固定：{label}（当前离线）"
-        elif active == 0:
-            text = "当前：暂无在线设备"
+    The Windows tray tooltip is capped at 127 characters.  The compact kind
+    labels keep five or six devices inside that limit; only a pathological
+    number of devices can hit the final truncation.
+    """
+    devices: list[Device] = hub.snapshot()  # type: ignore[attr-defined]
+    if not devices:
+        return "暂无设备"
+    parts: list[str] = []
+    for device in devices:
+        if device.status is DeviceStatus.OFFLINE:
+            detail = "离线"
+        elif device.status is DeviceStatus.SLEEPING:
+            detail = "休眠" if device.percent is None else f"{device.percent}%（休眠）"
         else:
-            text = "当前：无读数设备"
-    else:
-        label = current.kind.label
-        percent = f"{current.percent}%" if current.percent is not None else "--"
-        marker = ""
-        if current.status is DeviceStatus.SLEEPING:
-            marker = "（休眠，上次读数）"
-        elif current.charging is True:
-            marker = "（充电中）"
-        elif is_urgent(current):
-            marker = "（低电）"
-        prefix = "固定" if pinned is not None else "当前"
-        text = f"{prefix}：{label} {percent}{marker}"
-    text += f"｜共 {active} 台已接入"
-    if paused:
-        text += "｜轮播已暂停"
-    return text[:127]
+            detail = f"{device.percent}%" if device.percent is not None else "--"
+            if device.charging is True:
+                detail += "（充电中）"
+        parts.append(f"{device.kind.label}: {detail}")
+    return " | ".join(parts)[:127]
 
 
 def menu_summary(devices: list[Device], active_count: int) -> str:
@@ -141,6 +131,7 @@ def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
         hub.active_count(),  # type: ignore[attr-defined]
         hub.scheduler.pinned_device,  # type: ignore[attr-defined]
         config.rotation_paused,
+        config.rotation_enabled,
         config.rotation_seconds,
         config.poll_minutes,
         autostart_enabled,
@@ -152,6 +143,7 @@ class MenuActions:
     """UI-side callbacks; menu.py never touches the registry or worker events."""
 
     toggle_pause: Callable[[], None]
+    set_rotation_enabled: Callable[[bool], None]
     set_rotation_seconds: Callable[[int], None]
     set_pinned: Callable[[str | None], None]
     refresh_device: Callable[[str], None]
@@ -224,11 +216,32 @@ def build_menu(
         root.append(pystray.MenuItem(title, pystray.Menu(*detail_items)))
 
     root.append(pystray.Menu.SEPARATOR)
+    rotation_enabled = bool(config.rotation_enabled)
+    root.append(
+        pystray.MenuItem(
+            "显示模式",
+            pystray.Menu(
+                pystray.MenuItem(
+                    "最低电量优先",
+                    _action(actions.set_rotation_enabled, False),
+                    checked=_checked(not rotation_enabled),
+                    radio=True,
+                ),
+                pystray.MenuItem(
+                    "轮播全部设备",
+                    _action(actions.set_rotation_enabled, True),
+                    checked=_checked(rotation_enabled),
+                    radio=True,
+                ),
+            ),
+        )
+    )
     root.append(
         pystray.MenuItem(
             "暂停轮播",
             _action(actions.toggle_pause),
             checked=_checked(bool(config.rotation_paused)),
+            enabled=rotation_enabled,
         )
     )
     root.append(
@@ -245,11 +258,12 @@ def build_menu(
                     for seconds in ROTATION_CHOICES
                 ]
             ),
+            enabled=rotation_enabled,
         )
     )
     pin_items = [
         pystray.MenuItem(
-            "自动轮播",
+            "自动选择",
             _action(actions.set_pinned, None),
             checked=_checked(pinned is None),
             radio=True,

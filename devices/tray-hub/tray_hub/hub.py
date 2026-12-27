@@ -59,6 +59,7 @@ class DeviceHub:
         self._next_poll_at = 0.0
         self.scheduler = RotationScheduler(
             interval_seconds=self.config.rotation_seconds,
+            rotation_enabled=self.config.rotation_enabled,
             paused=self.config.rotation_paused,
             pinned_device=self.config.pinned_device,
         )
@@ -217,6 +218,18 @@ class DeviceHub:
         with self._lock:
             self.config.rotation_paused = bool(paused)
             self.scheduler.set_paused(bool(paused), now)
+
+    def set_rotation_enabled(self, enabled: bool, now: float) -> None:
+        with self._lock:
+            self.config.rotation_enabled = bool(enabled)
+            self.scheduler.set_rotation_enabled(bool(enabled), now)
+            self.config.rotation_paused = False
+
+    def toggle_rotation_enabled(self, now: float) -> bool:
+        with self._lock:
+            enabled = not self.config.rotation_enabled
+            self.set_rotation_enabled(enabled, now)
+            return enabled
 
     def toggle_rotation_paused(self, now: float) -> bool:
         with self._lock:

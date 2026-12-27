@@ -23,7 +23,7 @@ from providers.base import Provider, ProviderInfo
 
 from . import __version__
 from .hub import DeviceHub
-from .icons import IconCache, make_icon
+from .icons import IconCache, get_system_icon_size, make_icon
 from .menu import (
     MenuActions,
     build_menu,
@@ -232,6 +232,11 @@ class TrayApp:
         logger: logging.Logger,
         providers: list[Provider] | None = None,
     ) -> None:
+        # Querying SM_CXSMICON before the process is DPI-aware returns the
+        # virtualised 16 px size on a 150 % display.  main() already does this
+        # before any window exists; repeat here so direct TrayApp construction
+        # (tests, embedders) also draws on the real physical pixel grid.
+        enable_dpi_awareness()
         install_pystray_compat()
         # pystray serialises the PNG icon to a temporary ICO file. Keep that
         # temporary file next to our data for hardened Windows sessions.
@@ -270,7 +275,7 @@ class TrayApp:
 
         self.icon = pystray.Icon(
             APP_NAME,
-            make_icon(None, None),
+            make_icon(None, None, size=get_system_icon_size()),
             APP_TITLE,
             menu=self._render_menu(),
         )
@@ -280,6 +285,7 @@ class TrayApp:
     def _actions(self) -> MenuActions:
         return MenuActions(
             toggle_pause=self._on_toggle_pause,
+            set_rotation_enabled=self._on_set_rotation_enabled,
             set_rotation_seconds=self._on_set_rotation_seconds,
             set_pinned=self._on_set_pinned,
             refresh_device=self._on_refresh_device,
@@ -298,6 +304,7 @@ class TrayApp:
 
     def _sync_ui(self, *, force_menu: bool = False) -> None:
         try:
+            pixels = get_system_icon_size()
             current = self.hub.current_device()
             if current is None:
                 pinned_id = self.hub.scheduler.pinned_device
@@ -305,14 +312,18 @@ class TrayApp:
                 kind = pinned_device.kind if pinned_device is not None else None
                 stale = True
                 icon_key: tuple[object, ...] = (
+                    pixels,
                     "pin-offline" if pinned_device is not None else "empty",
                     kind.value if kind is not None else None,
                 )
-                image = self.icon_cache.get(None, None, kind, False, stale)
+                image = self.icon_cache.get(
+                    None, None, kind, False, stale, size=pixels
+                )
             else:
                 stale = current.status is DeviceStatus.SLEEPING
                 urgent = is_urgent(current)
                 icon_key = (
+                    pixels,
                     current.kind.value,
                     current.percent,
                     current.charging,
@@ -325,6 +336,7 @@ class TrayApp:
                     current.kind,
                     urgent,
                     stale,
+                    size=pixels,
                 )
             # Assigning icon.icon re-creates a HICON in pystray, so only do it
             # when the displayed device/percentage/state actually changed.
@@ -377,6 +389,12 @@ class TrayApp:
         paused = self.hub.toggle_rotation_paused(time.time())
         self._save_config()
         self.logger.info("rotation paused -> %s", paused)
+        self.wake_event.set()
+
+    def _on_set_rotation_enabled(self, enabled: bool) -> None:
+        self.hub.set_rotation_enabled(bool(enabled), time.time())
+        self._save_config()
+        self.logger.info("rotation enabled -> %s", self.hub.config.rotation_enabled)
         self.wake_event.set()
 
     def _on_set_rotation_seconds(self, seconds: int) -> None:
@@ -613,15 +631,25 @@ def run_selftest() -> int:
         add(f"imports FAILED: {exc!r}")
 
     try:
+        enable_dpi_awareness()
+        add(f"dpi: {dpi_awareness_info()}")
+    except Exception as exc:
+        add(f"dpi check failed: {exc!r}")
+
+    try:
+        pixels = get_system_icon_size()
         cache = IconCache()
-        a = cache.get(85, False, DeviceKind.MOUSE, False, False)
-        b = cache.get(85, False, DeviceKind.MOUSE, False, False)
-        c = cache.get(9, None, DeviceKind.HEADSET, True, False)
-        d = cache.get(None, None, None, False, False)
-        assert a.size == (64, 64) and a.mode == "RGBA"
-        assert a is b and c.size == (64, 64) and d.size == (64, 64)
+        a = cache.get(85, False, DeviceKind.MOUSE, False, False, size=pixels)
+        b = cache.get(85, False, DeviceKind.MOUSE, False, False, size=pixels)
+        c = cache.get(9, None, DeviceKind.HEADSET, True, False, size=pixels)
+        d = cache.get(None, None, None, False, False, size=pixels)
+        assert a.size == (pixels, pixels) and a.mode == "RGBA"
+        assert a is b and c.size == (pixels, pixels) and d.size == (pixels, pixels)
         assert cache.builds == 3
-        add("icon render/cache: OK (64x64 RGBA, 3 builds for 4 gets)")
+        add(
+            f"icon render/cache: OK ({pixels}x{pixels} RGBA, native pixels, "
+            "3 builds for 4 gets)"
+        )
     except Exception as exc:
         software_ok = False
         add(f"icon render/cache FAILED: {exc!r}")
@@ -635,6 +663,7 @@ def run_selftest() -> int:
         assert hub.scheduler.active_ids == ("demo:keyboard", "demo:mouse")
         actions = MenuActions(
             toggle_pause=lambda: None,
+            set_rotation_enabled=lambda enabled: None,
             set_rotation_seconds=lambda seconds: None,
             set_pinned=lambda device_id: None,
             refresh_device=lambda device_id: None,
@@ -647,7 +676,7 @@ def run_selftest() -> int:
         count = _walk_menu(menu)
         assert count > 15
         summary = tooltip_text(hub)
-        assert "键盘" in summary and "共 2 台已接入" in summary
+        assert "鼠标: 85%" in summary and "键盘: 12%" in summary
         assert [event.threshold for event in events] == [15]
         add(f"hub/scheduler/menu construction: OK ({count} menu items)")
         add(f"tooltip: {summary}")
@@ -690,6 +719,7 @@ def run_selftest() -> int:
             cfg = Config(
                 poll_minutes=60,
                 rotation_seconds=5,
+                rotation_enabled=True,
                 rotation_paused=True,
                 pinned_device="demo:mouse",
             )
