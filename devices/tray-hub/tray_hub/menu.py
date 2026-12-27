@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import pystray
 
-from .models import Device, DeviceStatus, is_rotatable, is_urgent
+from .models import Device, DeviceStatus, is_connected, is_rotatable, is_urgent
 from .scheduler import ROTATION_CHOICES, ROTATION_LABELS
 from .state import POLL_CHOICES
 
@@ -22,6 +22,13 @@ def has_no_battery_protocol(device: Device) -> bool:
         and device.percent is None
         and device.status_reason in NO_BATTERY_PROTOCOL_REASONS
     )
+
+
+def visible_devices(hub: object) -> list[Device]:
+    devices: list[Device] = hub.snapshot()  # type: ignore[attr-defined]
+    if getattr(hub.config, "show_unrecognized_hid", False):  # type: ignore[attr-defined]
+        return devices
+    return [device for device in devices if device.recognized]
 
 
 def fmt_time(epoch: float | None) -> str:
@@ -97,7 +104,7 @@ def tooltip_text(hub: object) -> str:
     labels keep five or six devices inside that limit; only a pathological
     number of devices can hit the final truncation.
     """
-    devices: list[Device] = hub.snapshot()  # type: ignore[attr-defined]
+    devices: list[Device] = visible_devices(hub)
     if not devices:
         return "暂无设备"
     parts: list[str] = []
@@ -117,17 +124,17 @@ def tooltip_text(hub: object) -> str:
     return " | ".join(parts)[:127]
 
 
-def menu_summary(devices: list[Device], active_count: int) -> str:
+def menu_summary(devices: list[Device], connected_count: int) -> str:
     if not devices:
         return "尚未识别到设备"
-    if active_count == 0:
+    if connected_count == 0:
         return f"已识别 {len(devices)} 台 · 暂无在线设备"
-    return f"已识别 {len(devices)} 台 · 已接入 {active_count} 台"
+    return f"已识别 {len(devices)} 台 · 已接入 {connected_count} 台"
 
 
 def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
     """Only rebuild the native menu when this signature changes."""
-    devices = hub.snapshot()  # type: ignore[attr-defined]
+    devices = visible_devices(hub)
     config = hub.config  # type: ignore[attr-defined]
     device_sig = tuple(
         (
@@ -142,17 +149,19 @@ def menu_signature(hub: object, autostart_enabled: bool) -> tuple[object, ...]:
             d.last_seen,
             d.note,
             d.status_reason,
+            d.recognized,
         )
         for d in devices
     )
     return (
         device_sig,
-        hub.active_count(),  # type: ignore[attr-defined]
+        sum(1 for device in devices if is_connected(device)),
         hub.scheduler.pinned_device,  # type: ignore[attr-defined]
         config.rotation_paused,
         config.rotation_enabled,
         config.rotation_seconds,
         config.poll_seconds,
+        config.show_unrecognized_hid,
         autostart_enabled,
     )
 
@@ -169,6 +178,7 @@ class MenuActions:
     remove_device: Callable[[str], None]
     rescan: Callable[[], None]
     set_poll_seconds: Callable[[int], None]
+    toggle_show_unrecognized: Callable[[], None]
     toggle_autostart: Callable[[], None]
     quit: Callable[[], None]
 
@@ -196,13 +206,13 @@ def build_menu(
     autostart_enabled: bool,
 ) -> pystray.Menu:
     """Build one complete menu snapshot.  Reassign it when state changes."""
-    devices: list[Device] = hub.snapshot()  # type: ignore[attr-defined]
+    devices: list[Device] = visible_devices(hub)
     config = hub.config  # type: ignore[attr-defined]
     pinned = hub.scheduler.pinned_device  # type: ignore[attr-defined]
-    active_count = hub.active_count()  # type: ignore[attr-defined]
+    connected_count = sum(1 for device in devices if is_connected(device))
 
     root: list[pystray.MenuItem] = [
-        pystray.MenuItem(menu_summary(devices, active_count), None, enabled=False)
+        pystray.MenuItem(menu_summary(devices, connected_count), None, enabled=False)
     ]
 
     for device in devices:
@@ -331,6 +341,13 @@ def build_menu(
             "重新扫描设备",
             _action(actions.rescan),
             default=True,
+        )
+    )
+    root.append(
+        pystray.MenuItem(
+            "显示未识别设备",
+            _action(actions.toggle_show_unrecognized),
+            checked=_checked(bool(config.show_unrecognized_hid)),
         )
     )
     root.append(

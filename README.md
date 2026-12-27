@@ -1,6 +1,6 @@
 # OVO — 外设电量托盘
 
-在 Windows 任务栏托盘显示外设电量。当前唯一产品是 **BatteryTray Hub v2.0.1**：经典蓝牙 HFP 与可选 BLE 由内置通道管理；2.4G HID 只提供通用发现 / 读写引擎，私有电量协议全部通过外部 Profile 或外部桥接 Provider 扩展。
+在 Windows 任务栏托盘显示外设电量。当前唯一产品是 **BatteryTray Hub v2.0.2**：经典蓝牙 HFP 与可选 BLE 由内置通道管理；2.4G HID 只提供通用发现 / 读写引擎，私有电量协议全部通过外部 Profile 或外部桥接 Provider 扩展。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库**不内置任何厂商 2.4G 电量协议解析，也不附带厂商 Profile**；只提供 HID 发现 / 读写通道与外部 Profile 扩展点。没有匹配规则的设备默认显示**「已连接（无电量协议）」**，这是刻意降级，不是 Bug。
 
@@ -10,6 +10,7 @@
 - **可选 BLE GATT**：默认不启用；安装可选依赖后读取广播 `0x180F` 设备的 `0x2A19`。
 - **通用 2.4G HID 引擎**：PnP 分组、Feature / Input Report、Feature / Output 查询、Report ID、签名、offset/mask/scale、合法区间、延迟首读、热插拔与短生命周期句柄。
 - **LogicalKey 稳定身份**：2.4G 优先序列号，否则 VID+PID+DeviceRole；USB 实例路径只作 SessionKey。换口时新在线会话接管并删除同 LogicalKey 的离线旧记录，仅允许多个同时在线会话并存；离线历史 24 小时 TTL，或从右键离线菜单手动移除。
+- **父级去重与主列表准入**：同一 ContainerId 或父 USB 复合节点的所有 HID Collection 合并为一条；未识别且无 Profile 的 HID 默认隐藏，可在菜单打开「显示未识别设备」。菜单「已识别 / 已接入」直接按最终渲染列表统计。
 - **外部 Profile**：`profiles/*.json` 在启动和手动刷新时加载；单文件 / 单规则解析失败只隔离该项。
 - **降级状态**：未匹配规则为 `ConnectionState=Connected, BatteryPercent=null, StatusReason=NoProfile`；规则匹配但读取失败 / 越界为 `Unsupported`；UI 都显示「已连接（无电量协议）」。
 - **外部桥接 Provider**：`bridges/` 下的用户模块与内置通道并列注册，可对接本地厂商服务或已有工具；核心不导入厂商库。
@@ -61,7 +62,7 @@
 
 ## 安装
 
-1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载 [`BatteryTrayHub-v2.0.1-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.10.0/BatteryTrayHub-v2.0.1-win64.zip)。
+1. 打开 [Releases](https://github.com/shanchagu/OVO/releases)，下载 [`BatteryTrayHub-v2.0.2-win64.zip`](https://github.com/shanchagu/OVO/releases/download/v1.11.0/BatteryTrayHub-v2.0.2-win64.zip)。
 2. 解压到普通文件夹。
 3. 运行 `BatteryTrayHub.exe`；开机自启默认关闭，可在托盘右键菜单开启。
 

@@ -17,6 +17,7 @@ from tray_hub.battery.models import (
 )
 from tray_hub.battery.profiles import ProfileStore
 from tray_hub.battery.windows_pnp import PnpNode
+from tray_hub.models import DeviceKind
 
 VID = 0x1234
 PID_RECEIVER = 0x0001
@@ -211,6 +212,35 @@ class NoProfileFallbackTests(HidTestCase):
         self.assertEqual(record.display_name, "Test HID")
         self.assertEqual(backend.feature_sent, [])
         self.assertIsNone(provider.next_due(1000.0))
+
+    def test_generic_usb_device_name_falls_back_to_role_friendly_name(self):
+        path = b"\\\\?\\HID#VID_1234&PID_0009&MI_01#mouse-collection"
+        entry = info(VID, 0x0009, 1, 2, path)
+        entry["product_string"] = "USB DEVICE"
+        entry["pnp_friendly_name"] = "HID-compliant mouse"
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:mouse-container"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertEqual(record.display_name, "HID-compliant mouse")
+        self.assertIs(record.device_kind, DeviceKind.MOUSE)
+        self.assertTrue(record.recognized)
+        self.assertEqual(record.device_key, "hid24g:1234:0009:mouse")
+
+    def test_non_peripheral_without_profile_is_flagged_unrecognized(self):
+        path = b"\\\\?\\HID#VID_1234&PID_0010#microphone"
+        entry = info(VID, 0x0010, 0xFF00, 1, path)
+        entry["product_string"] = "CastMic G30"
+        entry["pnp_friendly_name"] = "USB 输入设备"
+        provider, _ = self.make_provider(
+            [entry],
+            {str(path): "container:mic-container"},
+        )
+        record = provider.poll(1000.0)[0]
+        self.assertEqual(record.display_name, "CastMic G30")
+        self.assertFalse(record.recognized)
+        self.assertEqual(record.device_key, "hid24g:1234:0010:other")
 
 
 class ProfileReadTests(HidTestCase):
@@ -453,7 +483,35 @@ class PnpGroupingTests(unittest.TestCase):
             ]
         )
         self.assertEqual(len(set(result.values())), 1)
-        self.assertEqual(next(iter(result.values())), "USB\\VID_1234&PID_0001\\6&USB_PORT_1&0&2")
+        self.assertEqual(next(iter(result.values())), "container:container-1")
+
+    def test_different_containers_under_same_usb_parent_are_merged(self):
+        parent = (
+            "USB\\VID_1234&PID_0001&MI_02\\7&BBB&0&0002",
+            "USB\\VID_1234&PID_0001\\6&USB_PORT_2&0&2",
+            "USB\\ROOT_HUB30\\5&ROOT&0&0",
+        )
+        nodes = [
+            PnpNode(
+                "HID\\VID_1234&PID_0001&MI_02\\8&CMD",
+                container_id="container-a",
+                parent_chain=parent,
+            ),
+            PnpNode(
+                "HID\\VID_1234&PID_0001&MI_01&COL05\\8&INPUT",
+                container_id="container-b",
+                parent_chain=parent,
+            ),
+        ]
+        resolver = WindowsHidGroupResolver(enumerator=lambda: nodes)
+        result = resolver.resolve(
+            [
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_02#8&CMD#{guid}"},
+                {"path": b"\\\\?\\HID#VID_1234&PID_0001&MI_01&Col05#8&INPUT#{guid}"},
+            ]
+        )
+        self.assertEqual(len(set(result.values())), 1)
+        self.assertTrue(next(iter(result.values())).startswith("container:"))
 
 
 if __name__ == "__main__":

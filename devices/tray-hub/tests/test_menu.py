@@ -45,7 +45,7 @@ class FakeProvider:
 
 
 def noop_actions() -> MenuActions:
-    return MenuActions(*([lambda *args: None] * 10))
+    return MenuActions(*([lambda *args: None] * 11))
 
 
 class MenuTests(unittest.TestCase):
@@ -153,6 +153,41 @@ class MenuTests(unittest.TestCase):
         hub.poll_all(1000.0)
         self.assertEqual(menu_summary(hub.snapshot(), hub.active_count()), "尚未识别到设备")
 
+    def test_unrecognized_hid_is_hidden_and_counts_use_rendered_list(self):
+        provider = FakeProvider(
+            [
+                obs("mouse", DeviceKind.MOUSE, 85),
+                DeviceObservation(
+                    id="unknown-hid",
+                    name="未识别 HID 设备",
+                    kind=DeviceKind.OTHER,
+                    percent=None,
+                    charging=None,
+                    transport="2.4G 接收器",
+                    present=True,
+                    note="已连接（无电量协议）",
+                    online_only=True,
+                    status_reason="NoProfile",
+                    logical_key="hid24g:1234:5678:other",
+                    recognized=False,
+                ),
+            ]
+        )
+        hub = DeviceHub([provider], Config())
+        hub.poll_all(1000.0)
+        menu = build_menu(hub, noop_actions(), autostart_enabled=False)
+        labels = self.labels(menu)
+        self.assertEqual(labels[0], "已识别 1 台 · 已接入 1 台")
+        self.assertFalse(any("未识别 HID 设备" in label for label in labels))
+        self.assertNotIn("未识别", tooltip_text(hub))
+
+        hub.config.show_unrecognized_hid = True
+        menu = build_menu(hub, noop_actions(), autostart_enabled=False)
+        labels = self.labels(menu)
+        self.assertEqual(labels[0], "已识别 2 台 · 已接入 2 台")
+        self.assertTrue(any(label.startswith("设备  ·  已连接（无电量协议）") for label in labels))
+        self.assertEqual(tooltip_text(hub).count("已连接（无电量协议）"), 1)
+
     def test_menu_signature_changes_for_settings_and_devices(self):
         before = menu_signature(self.hub, False)
         self.assertEqual(before, menu_signature(self.hub, False))
@@ -188,6 +223,7 @@ class MenuTests(unittest.TestCase):
             remove_device=record("remove"),
             rescan=record("rescan"),
             set_poll_seconds=record("poll"),
+            toggle_show_unrecognized=record("show-unknown"),
             toggle_autostart=record("autostart"),
             quit=record("quit"),
         )
@@ -204,6 +240,7 @@ class MenuTests(unittest.TestCase):
             str(i.text): i for i in items["电量刷新间隔"].submenu.items
         }
         refresh_items["60 秒"](None)
+        items["显示未识别设备"](None)
         self.assertEqual(
             calls,
             [
@@ -213,6 +250,7 @@ class MenuTests(unittest.TestCase):
                 ("quit", ()),
                 ("rotation", (300,)),
                 ("poll", (60,)),
+                ("show-unknown", ()),
             ],
         )
 

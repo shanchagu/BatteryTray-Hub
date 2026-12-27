@@ -80,6 +80,7 @@ class UnifiedDeviceBattery:
     primary_node_id: str = ""
     adapter_id: str = ""
     session_key: str = ""
+    recognized: bool = True
 
     @property
     def logical_key(self) -> str:

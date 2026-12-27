@@ -81,6 +81,7 @@ class Device:
     logical_key: str = ""
     session_key: str = ""
     offline_since: float | None = None
+    recognized: bool = True
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class DeviceObservation:
     status_reason: str = ""
     logical_key: str = ""
     session_key: str = ""
+    recognized: bool | None = None
 
 
 def clean_percent(value: object) -> int | None:
@@ -141,6 +143,11 @@ def apply_observation(
         "session_key": (
             observation.session_key
             or (previous.session_key if previous else "")
+        ),
+        "recognized": (
+            observation.recognized
+            if observation.recognized is not None
+            else (previous.recognized if previous else True)
         ),
     }
 

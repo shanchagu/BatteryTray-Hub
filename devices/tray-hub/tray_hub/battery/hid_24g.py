@@ -60,6 +60,38 @@ _INVALID_SERIALS = {
     "NULL",
     "UNKNOWN",
 }
+_GENERIC_HID_NAMES = {
+    "",
+    "usb device",
+    "usb input device",
+    "usb 输入设备",
+    "hid-compliant device",
+    "hid-compliant vendor-defined device",
+    "符合 hid 标准的供应商定义设备",
+    "符合 hid 标准的用户控制设备",
+    "hid-compliant system controller",
+    "hid-compliant consumer control device",
+}
+_ROLE_KEYWORDS = {
+    DeviceKind.MOUSE: ("mouse", "鼠标"),
+    DeviceKind.KEYBOARD: ("keyboard", "键盘"),
+    DeviceKind.GAMEPAD: (
+        "gamepad",
+        "game controller",
+        "手柄",
+        "游戏手柄",
+        "xinput",
+        "xbox",
+    ),
+    DeviceKind.HEADSET: ("headset", "headphone", "earphone", "耳机"),
+}
+_ROLE_DEFAULT_NAMES = {
+    DeviceKind.MOUSE: "2.4G 鼠标",
+    DeviceKind.KEYBOARD: "2.4G 键盘",
+    DeviceKind.GAMEPAD: "2.4G 手柄",
+    DeviceKind.HEADSET: "2.4G 耳机",
+    DeviceKind.OTHER: "未识别 HID 设备",
+}
 
 
 def _path_text(path: bytes | str) -> str:
@@ -137,19 +169,80 @@ class WindowsHidGroupResolver:
     def resolve(self, entries: list[dict]) -> dict[bytes, str]:
         nodes = tuple(self._enumerator())
         by_instance = {node.instance_id.upper(): node for node in nodes}
-        result: dict[bytes, str] = {}
+        records: dict[bytes, tuple[dict, PnpNode | None]] = {}
         for entry in entries:
             path = entry.get("path")
             if path is None:
                 continue
+            key = _path_key(path)
             instance_id = instance_id_from_hid_path(path).upper()
-            node: PnpNode | None = by_instance.get(instance_id)
-            group = ""
+            node = by_instance.get(instance_id)
+            records[key] = (entry, node)
             if node is not None:
-                group = node.usb_instance_id or (
-                    f"container:{node.container_id}" if node.container_id else ""
-                )
-            result[_path_key(path)] = group
+                entry["pnp_friendly_name"] = node.display_name
+                entry["pnp_description"] = node.description
+                entry["pnp_class"] = node.class_name
+                entry["container_id"] = node.container_id
+                entry["usb_instance_id"] = node.usb_instance_id or ""
+
+        # Merge by EITHER the physical ContainerId OR a shared composite USB
+        # parent.  Union-find also handles the transitive case where some
+        # interfaces lack a ContainerId.
+        parent = {key: key for key in records}
+
+        def find(key: bytes) -> bytes:
+            while parent[key] != key:
+                parent[key] = parent[parent[key]]
+                key = parent[key]
+            return key
+
+        def union(left: bytes, right: bytes) -> None:
+            left_root, right_root = find(left), find(right)
+            if left_root != right_root:
+                parent[right_root] = left_root
+
+        owners: dict[tuple[str, str], bytes] = {}
+        for key, (_, node) in records.items():
+            if node is None:
+                continue
+            for attribute, value in (
+                ("container", node.container_id),
+                ("usb", node.usb_instance_id or ""),
+            ):
+                if not value:
+                    continue
+                marker = (attribute, value)
+                if marker in owners:
+                    union(owners[marker], key)
+                else:
+                    owners[marker] = key
+
+        members: dict[bytes, list[tuple[bytes, PnpNode | None]]] = {}
+        for key, (_, node) in records.items():
+            members.setdefault(find(key), []).append((key, node))
+
+        group_by_root: dict[bytes, str] = {}
+        for root, values in members.items():
+            containers = sorted(
+                {node.container_id for _, node in values if node and node.container_id}
+            )
+            usbs = sorted(
+                {
+                    node.usb_instance_id
+                    for _, node in values
+                    if node and node.usb_instance_id
+                }
+            )
+            if containers:
+                group_by_root[root] = f"container:{containers[0]}"
+            elif usbs:
+                group_by_root[root] = f"usb:{usbs[0]}"
+            else:
+                group_by_root[root] = "path:" + _path_text(min(key for key, _ in values))
+
+        result: dict[bytes, str] = {}
+        for key in records:
+            result[key] = group_by_root[find(key)]
         return result
 
 
@@ -323,6 +416,8 @@ class _HidState:
     source_node_id: str
     name: str
     kind: DeviceKind
+    role: DeviceKind = DeviceKind.OTHER
+    recognized: bool = True
     connected: bool = True
     percent: int | None = None
     last_updated_utc: datetime | None = None
@@ -386,38 +481,78 @@ class Hid24GBatteryProvider:
         return f"hid24g:{group.vendor_id:04X}:{group.product_id:04X}:{role.value}"
 
     @staticmethod
-    def _infer_kind(group: HidGroup) -> DeviceKind:
+    def _role_from_text(text: str) -> DeviceKind | None:
+        lowered = text.casefold()
+        found = [
+            role
+            for role, keywords in _ROLE_KEYWORDS.items()
+            if any(keyword in lowered for keyword in keywords)
+        ]
+        return found[0] if len(found) == 1 else None
+
+    @staticmethod
+    def _meaningful(text: object) -> str:
+        value = str(text or "").strip()
+        return "" if value.casefold() in _GENERIC_HID_NAMES else value
+
+    @classmethod
+    def _infer_kind(cls, group: HidGroup) -> DeviceKind:
         usages = {(entry.get("usage_page"), entry.get("usage")) for entry in group.entries}
+        roles: set[DeviceKind] = set()
         if (1, 5) in usages:
-            return DeviceKind.GAMEPAD
-        if (1, 2) in usages and (1, 6) in usages:
-            return DeviceKind.OTHER
+            roles.add(DeviceKind.GAMEPAD)
         if (1, 2) in usages:
-            return DeviceKind.MOUSE
+            roles.add(DeviceKind.MOUSE)
         if (1, 6) in usages:
-            return DeviceKind.KEYBOARD
+            roles.add(DeviceKind.KEYBOARD)
+        if any(entry.get("usage_page") == 0x0B for entry in group.entries):
+            roles.add(DeviceKind.HEADSET)
+        if len(roles) == 1:
+            return next(iter(roles))
+
+        product_roles = {
+            role
+            for role in (
+                cls._role_from_text(str(entry.get("product_string") or ""))
+                for entry in group.entries
+                if cls._meaningful(entry.get("product_string"))
+            )
+            if role is not None
+        }
+        if len(product_roles) == 1:
+            return next(iter(product_roles))
+
+        friendly_roles = {
+            role
+            for role in (
+                cls._role_from_text(str(entry.get("pnp_friendly_name") or ""))
+                for entry in group.entries
+                if cls._meaningful(entry.get("pnp_friendly_name"))
+            )
+            if role is not None
+        }
+        if len(friendly_roles) == 1:
+            return next(iter(friendly_roles))
         return DeviceKind.OTHER
 
-    @staticmethod
-    def _is_candidate(group: HidGroup) -> bool:
-        return any(
-            (
-                entry.get("usage_page") == 1
-                and entry.get("usage") in (2, 5, 6)
-            )
-            or int(entry.get("usage_page", 0)) >= 0xFF00
-            for entry in group.entries
-        )
-
-    @staticmethod
-    def _display_name(group: HidGroup, profile: BatteryProfile | None) -> str:
+    @classmethod
+    def _display_name(
+        cls, group: HidGroup, profile: BatteryProfile | None, role: DeviceKind
+    ) -> str:
         if profile is not None:
             return profile.name
         for entry in group.entries:
-            text = str(entry.get("product_string") or "").strip()
+            text = cls._meaningful(entry.get("product_string"))
             if text:
                 return text
-        return f"HID 设备 {group.vendor_id:04X}:{group.product_id:04X}"
+        for entry in group.entries:
+            text = cls._meaningful(entry.get("pnp_friendly_name"))
+            if text:
+                return text
+        return (
+            _ROLE_DEFAULT_NAMES.get(role)
+            or f"HID 设备 {group.vendor_id:04X}:{group.product_id:04X}"
+        )
 
     @staticmethod
     def _source_path(group: HidGroup, profile: BatteryProfile | None) -> str:
@@ -461,8 +596,6 @@ class Hid24GBatteryProvider:
             profile = self.profile_store.find(
                 group.vendor_id, group.product_id, group.entries
             )
-            if profile is None and not self._is_candidate(group):
-                continue
             key = self._group_key(group.vendor_id, group.product_id, group_id)
             found[key] = (group, profile)
         return found
@@ -497,6 +630,7 @@ class Hid24GBatteryProvider:
             charging=None,
             note=state.note,
             session_key=state.key,
+            recognized=state.recognized,
         )
 
     def _schedule(self, state: _HidState, now: float) -> None:
@@ -524,7 +658,7 @@ class Hid24GBatteryProvider:
             self.logger.warning("battery[hid24g] discovery failed: %s", exc)
             return [
                 UnifiedDeviceBattery(
-                    device_key=state.key,
+                    device_key=state.logical_key,
                     display_name=state.name,
                     transport=BatteryTransport.Dongle24G,
                     battery_percent=None,
@@ -536,6 +670,8 @@ class Hid24GBatteryProvider:
                     device_kind=state.kind,
                     charging=None,
                     note=f"HID 枚举失败：{exc}",
+                    session_key=state.key,
+                    recognized=state.recognized,
                 )
                 for _, state in sorted(self._states.items())
             ]
@@ -543,9 +679,10 @@ class Hid24GBatteryProvider:
         now_utc = datetime.fromtimestamp(now, tz=timezone.utc)
         for key, (group, profile) in discovered.items():
             source = self._source_path(group, profile)
-            name = self._display_name(group, profile)
-            kind = profile.kind if profile is not None else self._infer_kind(group)
             role = self._infer_kind(group)
+            name = self._display_name(group, profile, role)
+            kind = profile.kind if profile is not None else role
+            recognized = profile is not None or role is not DeviceKind.OTHER
             logical_key = self._logical_key(group, role)
             previous = self._states.get(key)
             if previous is None:
@@ -557,14 +694,19 @@ class Hid24GBatteryProvider:
                     source_node_id=source,
                     name=name,
                     kind=kind,
+                    role=role,
+                    recognized=recognized,
                 )
                 self._schedule(state, now)
                 self._states[key] = state
                 self.logger.info(
-                    "battery[hid24g] discovered key=%s source=%s profile=%s",
+                    "battery[hid24g] discovered key=%s source=%s profile=%s "
+                    "name=%s recognized=%s",
                     key,
                     source,
                     profile.id if profile is not None else "-",
+                    name,
+                    recognized,
                 )
                 continue
 
@@ -582,6 +724,8 @@ class Hid24GBatteryProvider:
             previous.source_node_id = source
             previous.name = name
             previous.kind = kind
+            previous.role = role
+            previous.recognized = recognized
             if not was_connected:
                 previous.connected = True
                 self._schedule(previous, now)

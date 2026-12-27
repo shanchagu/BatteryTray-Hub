@@ -292,6 +292,7 @@ class TrayApp:
             remove_device=self._on_remove_device,
             rescan=self._on_rescan,
             set_poll_seconds=self._on_set_poll_seconds,
+            toggle_show_unrecognized=self._on_toggle_show_unrecognized,
             toggle_autostart=self._on_toggle_autostart,
             quit=self._on_quit,
         )
@@ -438,6 +439,16 @@ class TrayApp:
             return
         self._save_config()
         self.logger.info("battery fallback poll interval -> %ds", seconds)
+        self.wake_event.set()
+
+    def _on_toggle_show_unrecognized(self) -> None:
+        self.hub.config.show_unrecognized_hid = not bool(
+            self.hub.config.show_unrecognized_hid
+        )
+        self._save_config()
+        self.logger.info(
+            "show unrecognized HID -> %s", self.hub.config.show_unrecognized_hid
+        )
         self.wake_event.set()
 
     def _on_toggle_autostart(self) -> None:
@@ -687,6 +698,7 @@ def run_selftest() -> int:
             remove_device=lambda device_id: None,
             rescan=lambda: None,
             set_poll_seconds=lambda seconds: None,
+            toggle_show_unrecognized=lambda: None,
             toggle_autostart=lambda: None,
             quit=lambda: None,
         )

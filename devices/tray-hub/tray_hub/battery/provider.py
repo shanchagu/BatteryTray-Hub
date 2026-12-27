@@ -124,6 +124,7 @@ class UnifiedBatteryProvider:
                         status_reason=record.status_reason.value,
                         logical_key=record.logical_key,
                         session_key=record.session_key,
+                        recognized=record.recognized,
                     )
                 )
         return observations

@@ -1,6 +1,6 @@
 # BatteryTray Hub
 
-一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.1** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
+一个 Windows 托盘图标，统一显示已接入设备的电量。**BatteryTray Hub v2.0.2** 把 2.4G 私有协议从核心代码中移除：核心只提供 HID 发现、分组、查询、读取和句柄管理，具体厂商协议由外部 `profiles/` JSON 规则或 `bridges/` 外部桥接 Provider 提供。
 
 > **2.4G 私有协议边界：** 2.4G 鼠标、键盘和手柄使用厂商私有电量协议，没有统一标准。本仓库的 Hub 核心**不内置任何厂商 2.4G 电量解析分支，也不附带厂商 Profile**；仅提供通用 HID 发现 / 读写通道与外部 Profile 扩展点。未匹配规则的设备默认显示**「已连接（无电量协议）」**，这是预期降级，不是 Bug。
 
@@ -14,6 +14,10 @@
 - **可选 BLE GATT**：默认不安装 `bleak`；设置 `BATTERY_HUB_BLE=1` 并安装 `requirements-ble.txt` 后，对广播 `0x180F` 的设备主动读取 `0x2A19`。
 - **通用 2.4G HID 引擎**：按 PnP ContainerId / 完整 USB 实例路径分组，支持 Feature Report、Input Report、Feature/Output 查询、Report ID、签名前缀、offset/mask/scale 和合法区间；同型号两个接收器按实例路径隔离。
 - **外部 Profile**：`profiles/*.json` 在启动和手动刷新时加载；单个文件或单条规则解析失败只隔离该项并写日志，不影响其他规则。
+- **父级聚合**：同一 ContainerId 或同一父 USB 复合节点下的 HID Collection 用并查集归并，只生成一条设备记录，不再按子接口拆卡。
+- **主列表准入**：未匹配 Profile 且无法从 HID Usage、设备友好名或角色关键字识别为鼠标 / 键盘 / 耳机 / 手柄的 HID 节点默认不进主菜单；手动开启「显示未识别设备」后才显示。关闭时仍写入启动发现日志，供排查。
+- **名称 / 角色回退**：Profile 名称 > 非泛化产品串 > Windows PnP 友好名 > 角色默认名（`2.4G 鼠标/键盘/手柄/耳机`），不会把 `USB DEVICE` 之类占位名直接展示到主菜单。
+- **统计口径**：主菜单标题的「已识别」直接取最终过滤 / 合并后的渲染列表长度；「已接入」取其中 `status∈{online,sleeping}` 的数量，不再引用可能包含隐藏设备或未合并子项的缓存计数。
 - **降级不丢设备**：未匹配规则 → `ConnectionState=Connected, BatteryPercent=null, StatusReason=NoProfile`；规则匹配但读取失败 / 数据越界 → `Connected, null, Unsupported`。UI 统一显示「已连接（无电量协议）」。
 - **热插拔与句柄**：设备接入 / 重新插入后延迟 2 秒首读，已匹配设备 45 秒兜底轮询；拔掉后清空当前值并置离线；每次 HID 查询在 `finally` 中关闭全部句柄。
 - **外部桥接 Provider**：可从程序旁 `bridges/` 目录加载用户自己的本地工具 / 服务适配器，与 HFP、HID 规则引擎和 BLE 并列注册；核心不导入厂商库。
@@ -115,7 +119,7 @@ UnifiedDeviceBattery(
 
 ## 安装与使用
 
-从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.10.0/BatteryTrayHub-v2.0.1-win64.zip) 下载 `BatteryTrayHub-v2.0.1-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
+从 [Releases](https://github.com/shanchagu/OVO/releases/download/v1.11.0/BatteryTrayHub-v2.0.2-win64.zip) 下载 `BatteryTrayHub-v2.0.2-win64.zip`，解压后运行 `BatteryTrayHub.exe`。
 
 运行时数据默认写在程序旁的 `data/`（不可写时退到 `%LOCALAPPDATA%\BatteryTrayHubData`）。**从 v1.x 升级到 v2.0.0：** 之前内置的双飞燕 / Compx / 飞智等 2.4G 适配已从核心移除；需要继续读取这些设备时，请按上面的契约把自己的规则放进 `profiles/`，或使用外部桥接。未提供规则时设备仍然显示，但电量为未知。
 

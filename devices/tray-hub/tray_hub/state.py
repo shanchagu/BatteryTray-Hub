@@ -31,6 +31,7 @@ class Config:
     rotation_enabled: bool = DEFAULT_ROTATION_ENABLED
     rotation_paused: bool = False
     pinned_device: str | None = None
+    show_unrecognized_hid: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ def load_config(path: Path) -> Config:
         rotation_enabled=_as_bool(data.get("rotation_enabled")),
         rotation_paused=_as_bool(data.get("rotation_paused")),
         pinned_device=pinned,
+        show_unrecognized_hid=_as_bool(data.get("show_unrecognized_hid")),
     )
 
 
@@ -107,6 +109,7 @@ def save_config(path: Path, config: Config) -> None:
             "rotation_enabled": config.rotation_enabled,
             "rotation_paused": config.rotation_paused,
             "pinned_device": config.pinned_device,
+            "show_unrecognized_hid": config.show_unrecognized_hid,
         },
     )
 
