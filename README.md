@@ -1,4 +1,4 @@
-# OVO — 外设电量托盘
+# BatteryTray-Hub — 外设电量托盘
 
 在 Windows 任务栏托盘显示外设电量。当前唯一产品是 **BatteryTray Hub v2.0.7**：经典蓝牙 HFP 与可选 BLE 由内置通道管理；2.4G HID 只提供通用发现 / 读写引擎，私有电量协议全部通过外部 Profile 或外部桥接 Provider 扩展。
 
